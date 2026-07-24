@@ -8,6 +8,7 @@ function(apx_apply_compiler_policy target)
         $<$<COMPILE_LANGUAGE:C,CXX>:/W4>
         $<$<COMPILE_LANGUAGE:C,CXX>:/permissive->
         $<$<COMPILE_LANGUAGE:C,CXX>:/fp:strict>
+        $<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>
         $<$<AND:$<BOOL:${APX_WARNINGS_AS_ERRORS}>,$<COMPILE_LANGUAGE:C,CXX>>:/WX>)
   else()
     target_compile_options(

@@ -1,0 +1,141 @@
+#include "core/constraints/distance_constraint.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/world.h"
+
+namespace apx {
+namespace {
+
+[[nodiscard]] bool isValidConstraint(const DistanceConstraintDesc& constraint,
+                                     std::size_t particleCount) noexcept {
+  const auto particleA = static_cast<std::size_t>(constraint.particleA);
+  const auto particleB = static_cast<std::size_t>(constraint.particleB);
+  return particleA < particleCount && particleB < particleCount &&
+         constraint.particleA != constraint.particleB && std::isfinite(constraint.restLength) &&
+         constraint.restLength >= 0.0F && std::isfinite(constraint.compliance) &&
+         constraint.compliance >= 0.0F;
+}
+
+}  // namespace
+
+void DistanceConstraintSet::appendValidated(const DistanceConstraintDesc* constraints,
+                                            std::size_t count) {
+  const std::size_t newSize = size() + count;
+  particleAIds_.reserve(newSize);
+  particleBIds_.reserve(newSize);
+  restLengths_.reserve(newSize);
+  compliances_.reserve(newSize);
+  lambdas_.reserve(newSize);
+
+  for (std::size_t index = 0; index < count; ++index) {
+    const DistanceConstraintDesc& constraint = constraints[index];
+    particleAIds_.push_back(constraint.particleA);
+    particleBIds_.push_back(constraint.particleB);
+    restLengths_.push_back(constraint.restLength);
+    compliances_.push_back(constraint.compliance);
+    lambdas_.push_back(0.0F);
+  }
+}
+
+void DistanceConstraintSet::resetLambdas() noexcept {
+  std::fill(lambdas_.begin(), lambdas_.end(), 0.0F);
+}
+
+WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constraints,
+                                          std::size_t count,
+                                          DistanceConstraintId* outFirstConstraintId) {
+  if (outFirstConstraintId == nullptr || (constraints == nullptr && count != 0)) {
+    return WorldResult::kInvalidArgument;
+  }
+
+  if (!distanceConstraints_.canAppend(count)) {
+    return WorldResult::kCapacityExceeded;
+  }
+
+  for (std::size_t index = 0; index < count; ++index) {
+    if (!isValidConstraint(constraints[index], particles_.size())) {
+      return WorldResult::kInvalidArgument;
+    }
+  }
+
+  const auto firstConstraintId = static_cast<DistanceConstraintId>(distanceConstraints_.size());
+  distanceConstraints_.appendValidated(constraints, count);
+  *outFirstConstraintId = firstConstraintId;
+  return WorldResult::kSuccess;
+}
+
+void World::beginDistanceConstraintSubstep() noexcept { distanceConstraints_.resetLambdas(); }
+
+WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
+  const float deltaTimeSquared = deltaTime * deltaTime;
+  if (!std::isfinite(deltaTime) || deltaTime <= 0.0F || !std::isfinite(deltaTimeSquared) ||
+      deltaTimeSquared <= 0.0F) {
+    return WorldResult::kInvalidArgument;
+  }
+
+  for (std::size_t index = 0; index < distanceConstraints_.size(); ++index) {
+    const auto particleA = static_cast<std::size_t>(distanceConstraints_.particleAIds_[index]);
+    const auto particleB = static_cast<std::size_t>(distanceConstraints_.particleBIds_[index]);
+    Vec3& positionA = particles_.positions_[particleA];
+    Vec3& positionB = particles_.positions_[particleB];
+
+    const Vec3 delta{positionA.x - positionB.x, positionA.y - positionB.y,
+                     positionA.z - positionB.z};
+    const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+    if (!std::isfinite(distanceSquared)) {
+      return WorldResult::kNumericalFailure;
+    }
+
+    // Coincident particles have no well-defined constraint gradient. Skipping
+    // the constraint is deterministic and avoids introducing an arbitrary axis.
+    if (distanceSquared == 0.0F) {
+      continue;
+    }
+
+    const float distance = std::sqrt(distanceSquared);
+    const Vec3 normal{delta.x / distance, delta.y / distance, delta.z / distance};
+    const float inverseMassA = particles_.invMasses_[particleA];
+    const float inverseMassB = particles_.invMasses_[particleB];
+    const float alphaTilde = distanceConstraints_.compliances_[index] / deltaTimeSquared;
+    const float denominator = inverseMassA + inverseMassB + alphaTilde;
+    if (!std::isfinite(alphaTilde) || !std::isfinite(denominator)) {
+      return WorldResult::kNumericalFailure;
+    }
+
+    if (denominator == 0.0F) {
+      continue;
+    }
+
+    const float constraintValue = distance - distanceConstraints_.restLengths_[index];
+    const float previousLambda = distanceConstraints_.lambdas_[index];
+    // clang-format off
+    // NOTE(needs-decision): 遗留 job 质量约定与标准 XPBD 不一致,native 采用标准 invMass 公式,详见 kickoff
+    // clang-format on
+    const float deltaLambda = (-constraintValue - alphaTilde * previousLambda) / denominator;
+    const float nextLambda = previousLambda + deltaLambda;
+    const Vec3 nextPositionA{
+        positionA.x + inverseMassA * deltaLambda * normal.x,
+        positionA.y + inverseMassA * deltaLambda * normal.y,
+        positionA.z + inverseMassA * deltaLambda * normal.z,
+    };
+    const Vec3 nextPositionB{
+        positionB.x - inverseMassB * deltaLambda * normal.x,
+        positionB.y - inverseMassB * deltaLambda * normal.y,
+        positionB.z - inverseMassB * deltaLambda * normal.z,
+    };
+
+    if (!std::isfinite(nextLambda) || !isFinite(nextPositionA) || !isFinite(nextPositionB)) {
+      return WorldResult::kNumericalFailure;
+    }
+
+    distanceConstraints_.lambdas_[index] = nextLambda;
+    positionA = nextPositionA;
+    positionB = nextPositionB;
+  }
+
+  return WorldResult::kSuccess;
+}
+
+}  // namespace apx

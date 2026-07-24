@@ -14,3 +14,7 @@ if(APX_CUDA_ENABLED)
   target_include_directories(apx_cuda_runtime_probe_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_cuda_runtime_probe_tests PRIVATE apx_backend_cuda)
 endif()
+
+apx_add_gtest(apx_distance_constraint_tests unit/distance_constraint_test.cpp)
+target_include_directories(apx_distance_constraint_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_distance_constraint_tests PRIVATE apx_core)
