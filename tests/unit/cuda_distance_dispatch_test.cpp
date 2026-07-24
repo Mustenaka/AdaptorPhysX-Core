@@ -193,7 +193,7 @@ TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndSt
   expectVec3BitsEqual(velocityAfterOverflow, overflowVelocity);
 
   dispatch.kernel = KernelId::kBuildSpatialHash;
-  EXPECT_EQ(backend->dispatch(dispatch), Result::kUnsupported);
+  EXPECT_EQ(backend->dispatch(dispatch), Result::kInvalidArgument);
   dispatch.kernel = static_cast<KernelId>(65535);
   EXPECT_EQ(backend->dispatch(dispatch), Result::kUnsupported);
 

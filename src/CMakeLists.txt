@@ -1,6 +1,13 @@
 add_library(
   apx_core STATIC
   core/bootstrap.cpp
+  core/collision/collider_proxy.cpp
+  core/collision/collider_proxy.h
+  core/collision/collision_diagnostics.cpp
+  core/collision/collision_diagnostics.h
+  core/collision/collision_solver.cpp
+  core/collision/spatial_hash.cpp
+  core/collision/spatial_hash.h
   core/constraints/constraint_graph.cpp
   core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp
@@ -29,6 +36,7 @@ if(APX_CUDA_ENABLED)
     compute/cuda/cuda_backend.h
     compute/cuda/cuda_distance_pipeline.cpp
     compute/cuda/cuda_distance_pipeline.h
+    compute/collision_kernel_args.h
     compute/distance_kernel_args.h)
   target_include_directories(apx_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(apx_backend_cuda PUBLIC apx_core)

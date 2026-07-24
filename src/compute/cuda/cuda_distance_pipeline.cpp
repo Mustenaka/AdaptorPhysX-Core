@@ -1,5 +1,6 @@
 #include "compute/cuda/cuda_distance_pipeline.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
 #include "core/world.h"
@@ -44,7 +46,8 @@ class CudaDistancePipeline::Impl final {
   [[nodiscard]] Result initialize(const World& source) {
     if (!source.isNumericallyValid() ||
         source.particles().size() > std::numeric_limits<std::uint32_t>::max() ||
-        source.distanceConstraints().size() > std::numeric_limits<std::uint32_t>::max()) {
+        source.distanceConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
+        source.colliderProxies().size() > std::numeric_limits<std::uint32_t>::max()) {
       return Result::kInvalidArgument;
     }
 
@@ -56,6 +59,9 @@ class CudaDistancePipeline::Impl final {
     config_ = source.config();
     particleCount_ = static_cast<std::uint32_t>(source.particles().size());
     constraintCount_ = static_cast<std::uint32_t>(source.distanceConstraints().size());
+    proxyCount_ = static_cast<std::uint32_t>(source.colliderProxies().size());
+    particleRadius_ = source.config().particleRadius;
+    collisionInverseCellWidth_ = source.collisionInverseCellWidth();
     accumulatedTime_ = source.accumulatedTime();
     completedSubstepCount_ = source.completedSubstepCount();
 
@@ -107,11 +113,38 @@ class CudaDistancePipeline::Impl final {
       result = allocateAndUpload(constraintOrder_, &constraintOrderBuffer_);
     }
     if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.colliderProxies(), &colliderProxies_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateAndUpload(source.particles().positions(), &collisionScratchPositions_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<std::uint64_t>(particleCount_, &unsortedSpatialKeys_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<SpatialHashValue>(particleCount_, &unsortedSpatialValues_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<std::uint64_t>(particleCount_, &sortedSpatialKeys_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<SpatialHashValue>(particleCount_, &sortedSpatialValues_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<std::uint32_t>(particleCount_, &pairContactCounts_);
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = allocateElements<std::uint32_t>(particleCount_, &proxyContactCounts_);
+    }
+    if (result == Result::kSuccess) {
       result = backend_->allocate(sizeof(std::uint32_t), BufferUsage::kStorage, &numericalStatus_);
     }
     if (result == Result::kSuccess) {
       const std::uint32_t initialStatus = 0;
       result = backend_->upload(numericalStatus_, 0, &initialStatus, sizeof(initialStatus));
+    }
+    if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
+      result = prewarmCollisionSortScratch();
     }
     return result;
   }
@@ -236,6 +269,268 @@ class CudaDistancePipeline::Impl final {
     return Result::kSuccess;
   }
 
+  [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies,
+                                          std::size_t count) noexcept {
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
+    }
+    if ((proxies == nullptr && count != 0) || (count != 0 && particleRadius_ == 0.0F)) {
+      return Result::kInvalidArgument;
+    }
+    if (count > std::numeric_limits<ColliderProxyId>::max()) {
+      return Result::kOutOfBounds;
+    }
+
+    std::vector<ColliderProxy> canonical;
+    try {
+      canonical.reserve(count);
+      for (std::size_t index = 0; index < count; ++index) {
+        ColliderProxy proxy{};
+        if (!canonicalizeColliderProxy(proxies[index], &proxy)) {
+          return Result::kInvalidArgument;
+        }
+        if (proxy.type == ColliderProxyType::kSphere || proxy.type == ColliderProxyType::kCapsule) {
+          const float targetDistance = particleRadius_ + proxy.data0.w;
+          const float targetDistanceSquared = targetDistance * targetDistance;
+          if (!std::isfinite(targetDistance) || !std::isfinite(targetDistanceSquared) ||
+              targetDistanceSquared <= 0.0F) {
+            return Result::kInvalidArgument;
+          }
+        }
+        canonical.push_back(proxy);
+      }
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+
+    const Result synchronizationResult = synchronizeAndCheckNumericalStatus();
+    if (synchronizationResult != Result::kSuccess) {
+      return synchronizationResult;
+    }
+
+    Buffer replacement{};
+    Result result = allocateAndUpload(canonical, &replacement);
+    if (result != Result::kSuccess) {
+      if (static_cast<bool>(replacement)) {
+        const Result cleanupResult = backend_->free(&replacement);
+        if (cleanupResult != Result::kSuccess) {
+          return setTerminal(cleanupResult);
+        }
+      }
+      return result;
+    }
+    if (static_cast<bool>(colliderProxies_)) {
+      result = backend_->free(&colliderProxies_);
+      if (result != Result::kSuccess) {
+        if (static_cast<bool>(replacement)) {
+          (void)backend_->free(&replacement);
+        }
+        return setTerminal(result);
+      }
+    }
+    colliderProxies_ = replacement;
+    proxyCount_ = static_cast<std::uint32_t>(count);
+    return Result::kSuccess;
+  }
+
+  [[nodiscard]] Result collectCollisionDiagnostics(CollisionDiagnostics* outDiagnostics) noexcept {
+    if (outDiagnostics == nullptr) {
+      return Result::kInvalidArgument;
+    }
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
+    }
+
+    CollisionDiagnostics diagnostics;
+    if (particleRadius_ == 0.0F || particleCount_ == 0) {
+      *outDiagnostics = std::move(diagnostics);
+      return Result::kSuccess;
+    }
+
+    Result result = synchronizeAndCheckNumericalStatus();
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    const BuildSpatialHashKernelArgs buildArguments{
+        positions_,         unsortedSpatialKeys_,       unsortedSpatialValues_,
+        sortedSpatialKeys_, sortedSpatialValues_,       numericalStatus_,
+        particleCount_,     collisionInverseCellWidth_,
+    };
+    result = enqueue(KernelId::kBuildSpatialHash, buildArguments, particleCount_);
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+
+    const CountCollisionContactsKernelArgs countArguments{
+        positions_,         sortedSpatialKeys_,  sortedSpatialValues_,       colliderProxies_,
+        pairContactCounts_, proxyContactCounts_, numericalStatus_,           particleCount_,
+        proxyCount_,        particleRadius_,     collisionInverseCellWidth_,
+    };
+    result = enqueue(KernelId::kCountCollisionContacts, countArguments, particleCount_);
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+    result = synchronizeAndCheckNumericalStatus();
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    std::vector<std::uint32_t> pairCounts;
+    std::vector<std::uint32_t> proxyCounts;
+    std::vector<std::uint32_t> pairOffsets;
+    std::vector<std::uint32_t> proxyOffsets;
+    try {
+      pairCounts.resize(particleCount_);
+      proxyCounts.resize(particleCount_);
+      pairOffsets.resize(particleCount_);
+      proxyOffsets.resize(particleCount_);
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+
+    result = downloadBuffer(pairContactCounts_, &pairCounts);
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(proxyContactCounts_, &proxyCounts);
+    }
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+
+    std::uint64_t totalPairCount = 0;
+    std::uint64_t totalProxyCount = 0;
+    for (std::uint32_t particleIndex = 0; particleIndex < particleCount_; ++particleIndex) {
+      if (totalPairCount > std::numeric_limits<std::uint32_t>::max() ||
+          totalProxyCount > std::numeric_limits<std::uint32_t>::max()) {
+        return Result::kOutOfBounds;
+      }
+      pairOffsets[particleIndex] = static_cast<std::uint32_t>(totalPairCount);
+      proxyOffsets[particleIndex] = static_cast<std::uint32_t>(totalProxyCount);
+      totalPairCount += pairCounts[particleIndex];
+      totalProxyCount += proxyCounts[particleIndex];
+    }
+    if (totalPairCount > std::numeric_limits<std::uint32_t>::max() ||
+        totalProxyCount > std::numeric_limits<std::uint32_t>::max()) {
+      return Result::kOutOfBounds;
+    }
+
+    Buffer pairOffsetsBuffer{};
+    Buffer proxyOffsetsBuffer{};
+    Buffer pairIdsBuffer{};
+    Buffer proxyIdsBuffer{};
+    const auto cleanup = [&]() noexcept {
+      Result firstFailure = Result::kSuccess;
+      const auto release = [&](Buffer* buffer) noexcept {
+        if (!static_cast<bool>(*buffer)) {
+          return;
+        }
+        const Result releaseResult = backend_->free(buffer);
+        if (firstFailure == Result::kSuccess && releaseResult != Result::kSuccess) {
+          firstFailure = releaseResult;
+        }
+      };
+      release(&pairOffsetsBuffer);
+      release(&proxyOffsetsBuffer);
+      release(&pairIdsBuffer);
+      release(&proxyIdsBuffer);
+      return firstFailure;
+    };
+
+    result = allocateAndUpload(pairOffsets, &pairOffsetsBuffer);
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(proxyOffsets, &proxyOffsetsBuffer);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateElements<std::uint64_t>(
+          static_cast<std::uint32_t>(totalPairCount == 0 ? 1 : totalPairCount), &pairIdsBuffer);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateElements<std::uint64_t>(
+          static_cast<std::uint32_t>(totalProxyCount == 0 ? 1 : totalProxyCount), &proxyIdsBuffer);
+    }
+    if (result != Result::kSuccess) {
+      const Result cleanupResult = cleanup();
+      if (cleanupResult != Result::kSuccess) {
+        return setTerminal(cleanupResult);
+      }
+      return result;
+    }
+
+    const WriteCollisionContactsKernelArgs writeArguments{
+        positions_,
+        sortedSpatialKeys_,
+        sortedSpatialValues_,
+        colliderProxies_,
+        pairContactCounts_,
+        proxyContactCounts_,
+        pairOffsetsBuffer,
+        proxyOffsetsBuffer,
+        pairIdsBuffer,
+        proxyIdsBuffer,
+        numericalStatus_,
+        particleCount_,
+        proxyCount_,
+        static_cast<std::uint32_t>(totalPairCount),
+        static_cast<std::uint32_t>(totalProxyCount),
+        particleRadius_,
+        collisionInverseCellWidth_,
+    };
+    result = enqueue(KernelId::kWriteCollisionContacts, writeArguments, particleCount_);
+    if (result == Result::kSuccess) {
+      result = synchronizeAndCheckNumericalStatus();
+    }
+    if (result != Result::kSuccess) {
+      const Result cleanupResult = cleanup();
+      if (cleanupResult != Result::kSuccess) {
+        return setTerminal(cleanupResult);
+      }
+      return result;
+    }
+
+    try {
+      diagnostics.particlePairIds.resize(static_cast<std::size_t>(totalPairCount));
+      diagnostics.particleProxyIds.resize(static_cast<std::size_t>(totalProxyCount));
+    } catch (const std::bad_alloc&) {
+      const Result cleanupResult = cleanup();
+      if (cleanupResult != Result::kSuccess) {
+        return setTerminal(cleanupResult);
+      }
+      return Result::kOutOfMemory;
+    } catch (...) {
+      const Result cleanupResult = cleanup();
+      if (cleanupResult != Result::kSuccess) {
+        return setTerminal(cleanupResult);
+      }
+      return Result::kBackendError;
+    }
+    if (!diagnostics.particlePairIds.empty()) {
+      result =
+          backend_->download(pairIdsBuffer, 0, diagnostics.particlePairIds.data(),
+                             diagnostics.particlePairIds.size() * sizeof(ParticlePairContactId));
+    }
+    if (result == Result::kSuccess && !diagnostics.particleProxyIds.empty()) {
+      result =
+          backend_->download(proxyIdsBuffer, 0, diagnostics.particleProxyIds.data(),
+                             diagnostics.particleProxyIds.size() * sizeof(ParticleProxyContactId));
+    }
+    const Result cleanupResult = cleanup();
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+    if (cleanupResult != Result::kSuccess) {
+      return setTerminal(cleanupResult);
+    }
+
+    std::sort(diagnostics.particlePairIds.begin(), diagnostics.particlePairIds.end());
+    std::sort(diagnostics.particleProxyIds.begin(), diagnostics.particleProxyIds.end());
+    *outDiagnostics = std::move(diagnostics);
+    return Result::kSuccess;
+  }
+
   [[nodiscard]] std::size_t particleCount() const noexcept { return particleCount_; }
   [[nodiscard]] std::size_t constraintCount() const noexcept { return constraintCount_; }
   [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
@@ -282,6 +577,40 @@ class CudaDistancePipeline::Impl final {
     return Result::kSuccess;
   }
 
+  [[nodiscard]] Result prewarmCollisionSortScratch() noexcept {
+    // Block spatial conversion so initialization can exercise the exact CUB
+    // dispatch and reserve its fixed-count scratch without changing when an
+    // out-of-range source position becomes a numerical failure. A temporary
+    // status buffer preserves the canonical sticky status as write-once zero.
+    const std::uint32_t blockedStatus = 1;
+    Buffer prewarmStatus{};
+    Result result =
+        backend_->allocate(sizeof(blockedStatus), BufferUsage::kStorage, &prewarmStatus);
+    if (result == Result::kSuccess) {
+      result = backend_->upload(prewarmStatus, 0, &blockedStatus, sizeof(blockedStatus));
+    }
+
+    if (result == Result::kSuccess) {
+      const BuildSpatialHashKernelArgs arguments{
+          positions_,         unsortedSpatialKeys_,       unsortedSpatialValues_,
+          sortedSpatialKeys_, sortedSpatialValues_,       prewarmStatus,
+          particleCount_,     collisionInverseCellWidth_,
+      };
+      result = enqueue(KernelId::kBuildSpatialHash, arguments, particleCount_);
+      if (result == Result::kSuccess) {
+        result = backend_->sync();
+      }
+    }
+
+    if (static_cast<bool>(prewarmStatus)) {
+      const Result cleanupResult = backend_->free(&prewarmStatus);
+      if (cleanupResult != Result::kSuccess) {
+        return cleanupResult;
+      }
+    }
+    return result;
+  }
+
   template <typename Element>
   [[nodiscard]] Result allocateAndUpload(const std::vector<Element>& source,
                                          Buffer* outBuffer) noexcept {
@@ -296,8 +625,26 @@ class CudaDistancePipeline::Impl final {
     Result result = backend_->allocate(sizeBytes, BufferUsage::kStorage, outBuffer);
     if (result == Result::kSuccess) {
       result = backend_->upload(*outBuffer, 0, source.data(), sizeBytes);
+      if (result != Result::kSuccess) {
+        const Result uploadResult = result;
+        const Result rollbackResult = backend_->free(outBuffer);
+        if (rollbackResult != Result::kSuccess) {
+          return setTerminal(rollbackResult);
+        }
+        return setTerminal(uploadResult);
+      }
     }
     return result;
+  }
+
+  template <typename Element>
+  [[nodiscard]] Result allocateElements(std::uint32_t elementCount, Buffer* outBuffer) noexcept {
+    if (elementCount == 0 ||
+        elementCount > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
+      return elementCount == 0 ? Result::kSuccess : Result::kOutOfBounds;
+    }
+    return backend_->allocate(static_cast<std::size_t>(elementCount) * sizeof(Element),
+                              BufferUsage::kStorage, outBuffer);
   }
 
   template <typename Element>
@@ -363,6 +710,37 @@ class CudaDistancePipeline::Impl final {
           return result;
         }
       }
+
+      if (particleRadius_ > 0.0F && particleCount_ != 0) {
+        const BuildSpatialHashKernelArgs buildArguments{
+            positions_,         unsortedSpatialKeys_,       unsortedSpatialValues_,
+            sortedSpatialKeys_, sortedSpatialValues_,       numericalStatus_,
+            particleCount_,     collisionInverseCellWidth_,
+        };
+        result = enqueue(KernelId::kBuildSpatialHash, buildArguments, particleCount_);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+
+        const SolveCollisionsKernelArgs solveCollisionArguments{
+            positions_,
+            collisionScratchPositions_,
+            inverseMasses_,
+            sortedSpatialKeys_,
+            sortedSpatialValues_,
+            colliderProxies_,
+            numericalStatus_,
+            particleCount_,
+            proxyCount_,
+            particleRadius_,
+            collisionInverseCellWidth_,
+        };
+        result = enqueue(KernelId::kSolveCollisions, solveCollisionArguments, particleCount_);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+        std::swap(positions_, collisionScratchPositions_);
+      }
     }
 
     if (particleCount_ != 0) {
@@ -392,11 +770,22 @@ class CudaDistancePipeline::Impl final {
   Buffer compliances_{};
   Buffer lambdas_{};
   Buffer constraintOrderBuffer_{};
+  Buffer collisionScratchPositions_{};
+  Buffer unsortedSpatialKeys_{};
+  Buffer unsortedSpatialValues_{};
+  Buffer sortedSpatialKeys_{};
+  Buffer sortedSpatialValues_{};
+  Buffer colliderProxies_{};
+  Buffer pairContactCounts_{};
+  Buffer proxyContactCounts_{};
   Buffer numericalStatus_{};
   std::vector<std::uint32_t> constraintOrder_;
   std::vector<std::uint32_t> colorOffsets_;
   std::uint32_t particleCount_ = 0;
   std::uint32_t constraintCount_ = 0;
+  std::uint32_t proxyCount_ = 0;
+  float particleRadius_ = 0.0F;
+  float collisionInverseCellWidth_ = 0.0F;
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   std::uint64_t enqueuedLambdaClearCount_ = 0;
@@ -438,6 +827,16 @@ Result CudaDistancePipeline::sync() noexcept { return impl_->sync(); }
 
 Result CudaDistancePipeline::download(DistancePipelineSnapshot* outSnapshot) noexcept {
   return impl_->download(outSnapshot);
+}
+
+Result CudaDistancePipeline::setColliderProxies(const ColliderProxy* proxies,
+                                                std::size_t count) noexcept {
+  return impl_->setColliderProxies(proxies, count);
+}
+
+Result CudaDistancePipeline::collectCollisionDiagnostics(
+    CollisionDiagnostics* outDiagnostics) noexcept {
+  return impl_->collectCollisionDiagnostics(outDiagnostics);
 }
 
 std::size_t CudaDistancePipeline::particleCount() const noexcept { return impl_->particleCount(); }

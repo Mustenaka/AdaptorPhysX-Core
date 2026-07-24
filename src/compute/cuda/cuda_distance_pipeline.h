@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "compute/backend.h"
+#include "core/collision/collider_proxy.h"
+#include "core/collision/collision_diagnostics.h"
 #include "core/math_types.h"
 
 namespace apx {
@@ -44,6 +46,10 @@ class CudaDistancePipeline final {
                             std::uint32_t* outCompletedSubsteps = nullptr) noexcept;
   [[nodiscard]] Result sync() noexcept;
   [[nodiscard]] Result download(DistancePipelineSnapshot* outSnapshot) noexcept;
+  // Replaces the complete canonical proxy table after synchronizing queued
+  // work. Invalid input and allocation failure leave the old table intact.
+  [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies, std::size_t count) noexcept;
+  [[nodiscard]] Result collectCollisionDiagnostics(CollisionDiagnostics* outDiagnostics) noexcept;
 
   [[nodiscard]] std::size_t particleCount() const noexcept;
   [[nodiscard]] std::size_t constraintCount() const noexcept;
