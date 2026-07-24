@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/constraints/distance_constraint.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 
@@ -19,6 +20,7 @@ enum class WorldResult : std::uint8_t {
   kSuccess = 0,
   kInvalidArgument,
   kCapacityExceeded,
+  kNumericalFailure,
 };
 
 [[nodiscard]] bool isValidWorldConfig(const WorldConfig& config) noexcept;
@@ -35,15 +37,32 @@ class World final {
 
   [[nodiscard]] const WorldConfig& config() const noexcept { return config_; }
   [[nodiscard]] const ParticleSoA& particles() const noexcept { return particles_; }
+  [[nodiscard]] const DistanceConstraintSet& distanceConstraints() const noexcept {
+    return distanceConstraints_;
+  }
 
   // Appends a validated batch in caller order and returns its first stable ID.
   // A zero-length batch is a valid no-op and may use a null particles pointer.
   [[nodiscard]] WorldResult addParticles(const ParticleDesc* particles, std::size_t count,
                                          ParticleId* outFirstParticleId);
 
+  // Appends a validated batch in caller order and returns its first stable ID.
+  // Both particle IDs must already exist and refer to different particles.
+  [[nodiscard]] WorldResult addDistanceConstraints(const DistanceConstraintDesc* constraints,
+                                                   std::size_t count,
+                                                   DistanceConstraintId* outFirstConstraintId);
+
+  // Starts a substep. XPBD lambda remains persistent across calls to the
+  // iteration method below, but must be reset once before the first iteration.
+  void beginDistanceConstraintSubstep() noexcept;
+
+  // Runs exactly one stable insertion-order CPU reference solver iteration.
+  [[nodiscard]] WorldResult solveDistanceConstraintsCpu(float deltaTime) noexcept;
+
  private:
   WorldConfig config_;
   ParticleSoA particles_;
+  DistanceConstraintSet distanceConstraints_;
 };
 
 }  // namespace apx
