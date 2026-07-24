@@ -33,6 +33,15 @@ bool canonicalizeColliderProxy(const ColliderProxy& source, ColliderProxy* outCa
       }
       canonical.data0 = source.data0;
       canonical.data1 = Vec4{source.data1.x, source.data1.y, source.data1.z, 0.0F};
+      {
+        const float axisX = canonical.data1.x - canonical.data0.x;
+        const float axisY = canonical.data1.y - canonical.data0.y;
+        const float axisZ = canonical.data1.z - canonical.data0.z;
+        const float axisLengthSquared = axisX * axisX + axisY * axisY + axisZ * axisZ;
+        if (!std::isfinite(axisLengthSquared)) {
+          return false;
+        }
+      }
       break;
 
     case ColliderProxyType::kPlane: {

@@ -18,12 +18,14 @@ namespace {
 bool isValidWorldConfig(const WorldConfig& config) noexcept {
   const float fixedTimeStepSquared = config.fixedTimeStep * config.fixedTimeStep;
   const float particleDiameter = config.particleRadius + config.particleRadius;
+  const float particleDiameterSquared = particleDiameter * particleDiameter;
   const float inverseCellWidth = config.particleRadius > 0.0F ? 1.0F / particleDiameter : 0.0F;
-  const bool collisionConfigValid = std::isfinite(config.particleRadius) &&
-                                    config.particleRadius >= 0.0F &&
-                                    (config.particleRadius == 0.0F ||
-                                     (std::isfinite(particleDiameter) && particleDiameter > 0.0F &&
-                                      std::isfinite(inverseCellWidth) && inverseCellWidth > 0.0F));
+  const bool collisionConfigValid =
+      std::isfinite(config.particleRadius) && config.particleRadius >= 0.0F &&
+      (config.particleRadius == 0.0F ||
+       (std::isfinite(particleDiameter) && particleDiameter > 0.0F &&
+        std::isfinite(particleDiameterSquared) && particleDiameterSquared > 0.0F &&
+        std::isfinite(inverseCellWidth) && inverseCellWidth > 0.0F));
   return std::isfinite(config.fixedTimeStep) && config.fixedTimeStep > 0.0F &&
          std::isfinite(fixedTimeStepSquared) && fixedTimeStepSquared > 0.0F &&
          config.solverIterations > 0 && isFinite(config.gravity) && collisionConfigValid &&
@@ -95,6 +97,9 @@ WorldResult World::setColliderProxies(const ColliderProxy* proxies, std::size_t 
   if ((proxies == nullptr && count != 0) || (count != 0 && config_.particleRadius == 0.0F)) {
     return WorldResult::kInvalidArgument;
   }
+  if (count > std::numeric_limits<ColliderProxyId>::max()) {
+    return WorldResult::kCapacityExceeded;
+  }
 
   std::vector<ColliderProxy> canonical;
   canonical.reserve(count);
@@ -102,6 +107,14 @@ WorldResult World::setColliderProxies(const ColliderProxy* proxies, std::size_t 
     ColliderProxy proxy{};
     if (!canonicalizeColliderProxy(proxies[index], &proxy)) {
       return WorldResult::kInvalidArgument;
+    }
+    if (proxy.type == ColliderProxyType::kSphere || proxy.type == ColliderProxyType::kCapsule) {
+      const float targetDistance = config_.particleRadius + proxy.data0.w;
+      const float targetDistanceSquared = targetDistance * targetDistance;
+      if (!std::isfinite(targetDistance) || !std::isfinite(targetDistanceSquared) ||
+          targetDistanceSquared <= 0.0F) {
+        return WorldResult::kInvalidArgument;
+      }
     }
     canonical.push_back(proxy);
   }

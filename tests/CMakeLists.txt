@@ -33,12 +33,29 @@ if(APX_CUDA_ENABLED)
   target_include_directories(apx_cuda_distance_dispatch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_cuda_distance_dispatch_tests PRIVATE apx_backend_cuda)
 
+  apx_add_gtest(apx_cuda_collision_dispatch_tests unit/cuda_collision_dispatch_test.cpp)
+  target_include_directories(
+    apx_cuda_collision_dispatch_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_collision_dispatch_tests PRIVATE apx_backend_cuda)
+
   apx_add_labeled_gtest(
     apx_distance_cpu_cuda_tests
     crosscheck
     crosscheck/distance_cpu_cuda_test.cpp)
   target_include_directories(apx_distance_cpu_cuda_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_distance_cpu_cuda_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_collision_cpu_cuda_tests
+    crosscheck
+    crosscheck/collision_cpu_cuda_test.cpp)
+  target_include_directories(
+    apx_collision_cpu_cuda_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_collision_cpu_cuda_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
     apx_cuda_distance_determinism_tests
@@ -51,6 +68,16 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_cuda_distance_determinism_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_cuda_collision_determinism_tests
+    determinism
+    determinism/cuda_collision_determinism_test.cpp)
+  target_include_directories(
+    apx_cuda_collision_determinism_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_collision_determinism_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_distance_100k_smoke_tests
     perf
     perf/cuda_distance_100k_smoke_test.cpp)
@@ -59,6 +86,16 @@ if(APX_CUDA_ENABLED)
     PRIVATE
       "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_cuda_distance_100k_smoke_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_cuda_collision_100k_smoke_tests
+    perf
+    perf/cuda_collision_100k_smoke_test.cpp)
+  target_include_directories(
+    apx_cuda_collision_100k_smoke_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_collision_100k_smoke_tests PRIVATE apx_backend_cuda)
 endif()
 
 apx_add_gtest(apx_distance_constraint_tests unit/distance_constraint_test.cpp)

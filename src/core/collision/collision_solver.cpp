@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "core/world.h"
 
@@ -39,7 +40,8 @@ namespace {
   const Vec3 delta = subtract(position, center);
   const float distanceSquared = dot(delta, delta);
   const float targetDistanceSquared = targetDistance * targetDistance;
-  if (!std::isfinite(distanceSquared) || !std::isfinite(targetDistanceSquared)) {
+  if (!std::isfinite(targetDistanceSquared) || std::isnan(distanceSquared) ||
+      distanceSquared < 0.0F) {
     return false;
   }
   if (distanceSquared >= targetDistanceSquared) {
@@ -80,10 +82,15 @@ namespace {
       Vec3 closest = pointA;
       if (axisLengthSquared > 0.0F) {
         const float projection = dot(subtract(position, pointA), axis);
-        if (!std::isfinite(projection)) {
+        if (std::isnan(projection)) {
           return false;
         }
-        float parameter = projection / axisLengthSquared;
+        float parameter = 0.0F;
+        if (projection == std::numeric_limits<float>::infinity()) {
+          parameter = 1.0F;
+        } else if (projection != -std::numeric_limits<float>::infinity()) {
+          parameter = projection / axisLengthSquared;
+        }
         parameter = std::max(0.0F, std::min(1.0F, parameter));
         closest = add(pointA, scale(axis, parameter));
         if (!isFinite(closest)) {
@@ -96,12 +103,15 @@ namespace {
     case ColliderProxyType::kPlane: {
       const Vec3 normal = xyz(proxy.data0);
       const float signedDistance = dot(normal, position) - proxy.data0.w;
-      if (!std::isfinite(signedDistance)) {
+      if (std::isnan(signedDistance)) {
         return false;
       }
       if (signedDistance >= particleRadius) {
         *outCorrection = {};
         return true;
+      }
+      if (!std::isfinite(signedDistance)) {
+        return false;
       }
       const Vec3 correction = scale(normal, particleRadius - signedDistance);
       if (!isFinite(correction)) {
@@ -121,7 +131,7 @@ namespace {
   const Vec3 delta = subtract(position, neighborPosition);
   const float distanceSquared = dot(delta, delta);
   const float diameterSquared = particleDiameter * particleDiameter;
-  if (!std::isfinite(distanceSquared) || !std::isfinite(diameterSquared)) {
+  if (!std::isfinite(diameterSquared) || std::isnan(distanceSquared) || distanceSquared < 0.0F) {
     return false;
   }
   if (distanceSquared >= diameterSquared) {

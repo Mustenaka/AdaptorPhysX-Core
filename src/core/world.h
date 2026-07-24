@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/collision/collider_proxy.h"
+#include "core/collision/collision_diagnostics.h"
 #include "core/collision/spatial_hash.h"
 #include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
@@ -76,6 +77,9 @@ class World final {
   // Replaces the complete proxy table after validating the complete input
   // batch. Proxy IDs are the stable indices in caller order.
   [[nodiscard]] WorldResult setColliderProxies(const ColliderProxy* proxies, std::size_t count);
+
+  // Non-hot-path exact contact enumeration used for backend crosschecks.
+  [[nodiscard]] WorldResult collectCollisionDiagnostics(CollisionDiagnostics* outDiagnostics) const;
 
   // Starts a substep. XPBD lambda remains persistent across calls to the
   // iteration method below, but must be reset once before the first iteration.

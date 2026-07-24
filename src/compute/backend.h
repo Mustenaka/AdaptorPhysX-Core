@@ -64,6 +64,8 @@ enum class KernelId : std::uint16_t {
   kUpdateVelocity,
   kBuildSpatialHash,
   kSolveCollisions,
+  kCountCollisionContacts,
+  kWriteCollisionContacts,
 };
 
 struct KernelArg final {

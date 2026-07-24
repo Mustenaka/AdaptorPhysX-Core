@@ -6,14 +6,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cub/device/device_radix_sort.cuh>
 #include <limits>
 #include <map>
 #include <memory>
 #include <new>
 #include <utility>
 
+#include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "core/collision/collider_proxy.h"
+#include "core/collision/spatial_hash.h"
 
 namespace apx::compute {
 namespace {
@@ -184,6 +188,610 @@ __global__ void updateVelocityKernel(const Vec3* positions, const Vec3* previous
   velocities[particleIndex] = nextVelocity;
 }
 
+constexpr std::uint64_t kSpatialFnvOffsetBasis = UINT64_C(14695981039346656037);
+constexpr std::uint64_t kSpatialFnvPrime = UINT64_C(1099511628211);
+
+__device__ std::uint64_t appendSpatialHashWord(std::uint64_t hash, std::int32_t value) {
+  hash ^= static_cast<std::uint32_t>(value);
+  return hash * kSpatialFnvPrime;
+}
+
+__device__ std::uint64_t spatialCellHashDevice(std::int32_t x, std::int32_t y, std::int32_t z) {
+  std::uint64_t hash = kSpatialFnvOffsetBasis;
+  hash = appendSpatialHashWord(hash, x);
+  hash = appendSpatialHashWord(hash, y);
+  return appendSpatialHashWord(hash, z);
+}
+
+__device__ bool convertSpatialCoordinate(float scaled, std::int32_t* outCoordinate) {
+  if (!isfinite(scaled)) {
+    return false;
+  }
+  const float floored = floorf(scaled);
+  const double widened = static_cast<double>(floored);
+  if (widened < -2147483648.0 || widened > 2147483647.0) {
+    return false;
+  }
+  *outCoordinate = static_cast<std::int32_t>(floored);
+  return true;
+}
+
+__device__ bool positionToSpatialCellDevice(Vec3 position, float inverseCellWidth,
+                                            SpatialHashValue* outCell) {
+  if (!isFiniteVec3(position) || !isfinite(inverseCellWidth) || inverseCellWidth <= 0.0F) {
+    return false;
+  }
+  SpatialHashValue cell{};
+  if (!convertSpatialCoordinate(position.x * inverseCellWidth, &cell.x) ||
+      !convertSpatialCoordinate(position.y * inverseCellWidth, &cell.y) ||
+      !convertSpatialCoordinate(position.z * inverseCellWidth, &cell.z)) {
+    return false;
+  }
+  *outCell = cell;
+  return true;
+}
+
+__device__ bool offsetSpatialCellDevice(const SpatialHashValue& source, std::int32_t deltaX,
+                                        std::int32_t deltaY, std::int32_t deltaZ,
+                                        SpatialHashValue* outCell) {
+  const long long x = static_cast<long long>(source.x) + deltaX;
+  const long long y = static_cast<long long>(source.y) + deltaY;
+  const long long z = static_cast<long long>(source.z) + deltaZ;
+  if (x < -2147483648LL || x > 2147483647LL || y < -2147483648LL || y > 2147483647LL ||
+      z < -2147483648LL || z > 2147483647LL) {
+    return false;
+  }
+  *outCell = SpatialHashValue{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                              static_cast<std::int32_t>(z), source.objectId};
+  return true;
+}
+
+__global__ void buildSpatialHashKernel(const Vec3* positions, std::uint64_t* keys,
+                                       SpatialHashValue* values, std::uint32_t particleCount,
+                                       float inverseCellWidth, std::uint32_t* numericalStatus) {
+  const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (particleIndex >= particleCount) {
+    return;
+  }
+
+  // CUB runs after this kernel even when another thread reports failure. Seed
+  // every slot first so the sort never observes unwritten device memory.
+  keys[particleIndex] = 0;
+  values[particleIndex] = SpatialHashValue{0, 0, 0, static_cast<std::uint32_t>(particleIndex)};
+  if (*numericalStatus != 0) {
+    return;
+  }
+
+  SpatialHashValue cell{};
+  if (!positionToSpatialCellDevice(positions[particleIndex], inverseCellWidth, &cell)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  cell.objectId = static_cast<std::uint32_t>(particleIndex);
+  keys[particleIndex] = spatialCellHashDevice(cell.x, cell.y, cell.z);
+  values[particleIndex] = cell;
+}
+
+__device__ Vec3 subtractVec3(Vec3 left, Vec3 right) {
+  return Vec3{left.x - right.x, left.y - right.y, left.z - right.z};
+}
+
+__device__ Vec3 addVec3(Vec3 left, Vec3 right) {
+  return Vec3{left.x + right.x, left.y + right.y, left.z + right.z};
+}
+
+__device__ Vec3 scaleVec3(Vec3 value, float factor) {
+  return Vec3{value.x * factor, value.y * factor, value.z * factor};
+}
+
+__device__ float dotVec3(Vec3 left, Vec3 right) {
+  return left.x * right.x + left.y * right.y + left.z * right.z;
+}
+
+__device__ Vec3 xyzVec3(Vec4 value) { return Vec3{value.x, value.y, value.z}; }
+
+__device__ bool accumulateCollisionCorrection(Vec3 correction, Vec3* accumulator) {
+  const Vec3 next = addVec3(*accumulator, correction);
+  if (!isFiniteVec3(next)) {
+    return false;
+  }
+  *accumulator = next;
+  return true;
+}
+
+__device__ bool sphereCollisionCorrection(Vec3 position, Vec3 center, float targetDistance,
+                                          Vec3* outCorrection) {
+  const Vec3 delta = subtractVec3(position, center);
+  const float distanceSquared = dotVec3(delta, delta);
+  const float targetDistanceSquared = targetDistance * targetDistance;
+  if (!isfinite(targetDistanceSquared) || isnan(distanceSquared) || distanceSquared < 0.0F) {
+    return false;
+  }
+  if (distanceSquared >= targetDistanceSquared) {
+    *outCorrection = {};
+    return true;
+  }
+
+  Vec3 normal{1.0F, 0.0F, 0.0F};
+  float distance = 0.0F;
+  if (distanceSquared > 0.0F) {
+    distance = sqrtf(distanceSquared);
+    normal = scaleVec3(delta, 1.0F / distance);
+  }
+  const Vec3 correction = scaleVec3(normal, targetDistance - distance);
+  if (!isFiniteVec3(correction)) {
+    return false;
+  }
+  *outCorrection = correction;
+  return true;
+}
+
+__device__ bool colliderProxyCorrection(Vec3 position, float particleRadius,
+                                        const ColliderProxy& proxy, Vec3* outCorrection) {
+  switch (proxy.type) {
+    case ColliderProxyType::kSphere:
+      return sphereCollisionCorrection(position, xyzVec3(proxy.data0),
+                                       particleRadius + proxy.data0.w, outCorrection);
+    case ColliderProxyType::kCapsule: {
+      const Vec3 pointA = xyzVec3(proxy.data0);
+      const Vec3 pointB = xyzVec3(proxy.data1);
+      const Vec3 axis = subtractVec3(pointB, pointA);
+      const float axisLengthSquared = dotVec3(axis, axis);
+      if (!isfinite(axisLengthSquared)) {
+        return false;
+      }
+      Vec3 closest = pointA;
+      if (axisLengthSquared > 0.0F) {
+        const float projection = dotVec3(subtractVec3(position, pointA), axis);
+        if (isnan(projection)) {
+          return false;
+        }
+        float parameter = 0.0F;
+        if (isinf(projection)) {
+          parameter = projection > 0.0F ? 1.0F : 0.0F;
+        } else {
+          parameter = projection / axisLengthSquared;
+        }
+        parameter = parameter < 0.0F ? 0.0F : parameter;
+        parameter = parameter > 1.0F ? 1.0F : parameter;
+        closest = addVec3(pointA, scaleVec3(axis, parameter));
+        if (!isFiniteVec3(closest)) {
+          return false;
+        }
+      }
+      return sphereCollisionCorrection(position, closest, particleRadius + proxy.data0.w,
+                                       outCorrection);
+    }
+    case ColliderProxyType::kPlane: {
+      const Vec3 normal = xyzVec3(proxy.data0);
+      const float signedDistance = dotVec3(normal, position) - proxy.data0.w;
+      if (isnan(signedDistance)) {
+        return false;
+      }
+      if (signedDistance >= particleRadius) {
+        *outCorrection = {};
+        return true;
+      }
+      if (!isfinite(signedDistance)) {
+        return false;
+      }
+      const Vec3 correction = scaleVec3(normal, particleRadius - signedDistance);
+      if (!isFiniteVec3(correction)) {
+        return false;
+      }
+      *outCorrection = correction;
+      return true;
+    }
+  }
+  return false;
+}
+
+__device__ bool particlePairCorrection(Vec3 position, Vec3 neighborPosition, float inverseMass,
+                                       float neighborInverseMass, float particleDiameter,
+                                       std::uint32_t particleId, std::uint32_t neighborId,
+                                       Vec3* outCorrection) {
+  const Vec3 delta = subtractVec3(position, neighborPosition);
+  const float distanceSquared = dotVec3(delta, delta);
+  const float diameterSquared = particleDiameter * particleDiameter;
+  if (!isfinite(diameterSquared) || isnan(distanceSquared) || distanceSquared < 0.0F) {
+    return false;
+  }
+  if (distanceSquared >= diameterSquared) {
+    *outCorrection = {};
+    return true;
+  }
+
+  Vec3 normal{};
+  float distance = 0.0F;
+  if (distanceSquared == 0.0F) {
+    normal.x = particleId < neighborId ? 1.0F : -1.0F;
+  } else {
+    distance = sqrtf(distanceSquared);
+    normal = scaleVec3(delta, 1.0F / distance);
+  }
+
+  const float denominator = inverseMass + neighborInverseMass;
+  if (!isfinite(denominator)) {
+    return false;
+  }
+  if (denominator == 0.0F) {
+    *outCorrection = {};
+    return true;
+  }
+  const float constraintValue = distance - particleDiameter;
+  const float deltaLambda = -constraintValue / denominator;
+  const Vec3 correction = scaleVec3(normal, inverseMass * deltaLambda);
+  if (!isfinite(deltaLambda) || !isFiniteVec3(correction)) {
+    return false;
+  }
+  *outCorrection = correction;
+  return true;
+}
+
+__device__ std::uint32_t lowerHashBound(const std::uint64_t* sortedKeys,
+                                        std::uint32_t particleCount, std::uint64_t key) {
+  std::uint32_t first = 0;
+  std::uint32_t count = particleCount;
+  while (count != 0) {
+    const std::uint32_t step = count / 2;
+    const std::uint32_t probe = first + step;
+    if (sortedKeys[probe] < key) {
+      first = probe + 1;
+      count -= step + 1;
+    } else {
+      count = step;
+    }
+  }
+  return first;
+}
+
+__device__ std::uint32_t upperHashBound(const std::uint64_t* sortedKeys,
+                                        std::uint32_t particleCount, std::uint64_t key) {
+  std::uint32_t first = 0;
+  std::uint32_t count = particleCount;
+  while (count != 0) {
+    const std::uint32_t step = count / 2;
+    const std::uint32_t probe = first + step;
+    if (!(key < sortedKeys[probe])) {
+      first = probe + 1;
+      count -= step + 1;
+    } else {
+      count = step;
+    }
+  }
+  return first;
+}
+
+__device__ bool sameSpatialCell(const SpatialHashValue& left, const SpatialHashValue& right) {
+  return left.x == right.x && left.y == right.y && left.z == right.z;
+}
+
+__global__ void solveCollisionsKernel(const Vec3* positionsIn, Vec3* positionsOut,
+                                      const float* inverseMasses, const std::uint64_t* sortedKeys,
+                                      const SpatialHashValue* sortedValues,
+                                      const ColliderProxy* colliderProxies,
+                                      std::uint32_t particleCount, std::uint32_t proxyCount,
+                                      float particleRadius, float inverseCellWidth,
+                                      std::uint32_t* numericalStatus) {
+  const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (particleIndex >= particleCount || *numericalStatus != 0) {
+    return;
+  }
+
+  const Vec3 position = positionsIn[particleIndex];
+  const float inverseMass = inverseMasses[particleIndex];
+  if (!isFiniteVec3(position) || !isfinite(inverseMass) || inverseMass < 0.0F) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  if (inverseMass == 0.0F) {
+    positionsOut[particleIndex] = position;
+    return;
+  }
+
+  SpatialHashValue particleCell{};
+  if (!positionToSpatialCellDevice(position, inverseCellWidth, &particleCell)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  const float particleDiameter = particleRadius + particleRadius;
+  Vec3 accumulatedCorrection{};
+  for (std::int32_t deltaX = -1; deltaX <= 1; ++deltaX) {
+    for (std::int32_t deltaY = -1; deltaY <= 1; ++deltaY) {
+      for (std::int32_t deltaZ = -1; deltaZ <= 1; ++deltaZ) {
+        SpatialHashValue neighborCell{};
+        if (!offsetSpatialCellDevice(particleCell, deltaX, deltaY, deltaZ, &neighborCell)) {
+          continue;
+        }
+        const std::uint64_t key =
+            spatialCellHashDevice(neighborCell.x, neighborCell.y, neighborCell.z);
+        const std::uint32_t begin = lowerHashBound(sortedKeys, particleCount, key);
+        const std::uint32_t end = upperHashBound(sortedKeys, particleCount, key);
+        for (std::uint32_t sortedIndex = begin; sortedIndex < end; ++sortedIndex) {
+          const SpatialHashValue value = sortedValues[sortedIndex];
+          if (!sameSpatialCell(value, neighborCell) || value.objectId == particleIndex) {
+            continue;
+          }
+          if (value.objectId >= particleCount) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          Vec3 correction{};
+          if (!particlePairCorrection(position, positionsIn[value.objectId], inverseMass,
+                                      inverseMasses[value.objectId], particleDiameter,
+                                      static_cast<std::uint32_t>(particleIndex), value.objectId,
+                                      &correction) ||
+              !accumulateCollisionCorrection(correction, &accumulatedCorrection)) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  for (std::uint32_t proxyIndex = 0; proxyIndex < proxyCount; ++proxyIndex) {
+    Vec3 correction{};
+    if (!colliderProxyCorrection(position, particleRadius, colliderProxies[proxyIndex],
+                                 &correction) ||
+        !accumulateCollisionCorrection(correction, &accumulatedCorrection)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+  }
+
+  const Vec3 nextPosition = addVec3(position, accumulatedCorrection);
+  if (!isFiniteVec3(nextPosition)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  positionsOut[particleIndex] = nextPosition;
+}
+
+__device__ bool sphereCollisionContact(Vec3 position, Vec3 center, float targetDistance,
+                                       bool* outContact) {
+  const Vec3 delta = subtractVec3(position, center);
+  const float distanceSquared = dotVec3(delta, delta);
+  const float targetDistanceSquared = targetDistance * targetDistance;
+  if (!isfinite(targetDistanceSquared) || isnan(distanceSquared) || distanceSquared < 0.0F) {
+    return false;
+  }
+  *outContact = distanceSquared < targetDistanceSquared;
+  return true;
+}
+
+__device__ bool colliderProxyContact(Vec3 position, float particleRadius,
+                                     const ColliderProxy& proxy, bool* outContact) {
+  switch (proxy.type) {
+    case ColliderProxyType::kSphere:
+      return sphereCollisionContact(position, xyzVec3(proxy.data0), particleRadius + proxy.data0.w,
+                                    outContact);
+    case ColliderProxyType::kCapsule: {
+      const Vec3 pointA = xyzVec3(proxy.data0);
+      const Vec3 pointB = xyzVec3(proxy.data1);
+      const Vec3 axis = subtractVec3(pointB, pointA);
+      const float axisLengthSquared = dotVec3(axis, axis);
+      if (!isfinite(axisLengthSquared)) {
+        return false;
+      }
+      Vec3 closest = pointA;
+      if (axisLengthSquared > 0.0F) {
+        const float projection = dotVec3(subtractVec3(position, pointA), axis);
+        if (isnan(projection)) {
+          return false;
+        }
+        float parameter = 0.0F;
+        if (isinf(projection)) {
+          parameter = projection > 0.0F ? 1.0F : 0.0F;
+        } else {
+          parameter = projection / axisLengthSquared;
+        }
+        parameter = parameter < 0.0F ? 0.0F : parameter;
+        parameter = parameter > 1.0F ? 1.0F : parameter;
+        closest = addVec3(pointA, scaleVec3(axis, parameter));
+        if (!isFiniteVec3(closest)) {
+          return false;
+        }
+      }
+      return sphereCollisionContact(position, closest, particleRadius + proxy.data0.w, outContact);
+    }
+    case ColliderProxyType::kPlane: {
+      const float signedDistance = dotVec3(xyzVec3(proxy.data0), position) - proxy.data0.w;
+      if (isnan(signedDistance)) {
+        return false;
+      }
+      if (signedDistance >= particleRadius) {
+        *outContact = false;
+        return true;
+      }
+      if (!isfinite(signedDistance)) {
+        return false;
+      }
+      *outContact = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+__device__ bool particlePairContact(Vec3 positionA, Vec3 positionB, float diameterSquared,
+                                    bool* outContact) {
+  const Vec3 delta = subtractVec3(positionA, positionB);
+  const float distanceSquared = dotVec3(delta, delta);
+  if (!isfinite(diameterSquared) || isnan(distanceSquared) || distanceSquared < 0.0F) {
+    return false;
+  }
+  *outContact = distanceSquared < diameterSquared;
+  return true;
+}
+
+__global__ void countCollisionContactsKernel(const Vec3* positions, const std::uint64_t* sortedKeys,
+                                             const SpatialHashValue* sortedValues,
+                                             const ColliderProxy* colliderProxies,
+                                             std::uint32_t* pairCounts, std::uint32_t* proxyCounts,
+                                             std::uint32_t particleCount, std::uint32_t proxyCount,
+                                             float particleRadius, float inverseCellWidth,
+                                             std::uint32_t* numericalStatus) {
+  const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (particleIndex >= particleCount) {
+    return;
+  }
+  pairCounts[particleIndex] = 0;
+  proxyCounts[particleIndex] = 0;
+  if (*numericalStatus != 0) {
+    return;
+  }
+
+  const Vec3 position = positions[particleIndex];
+  SpatialHashValue particleCell{};
+  if (!positionToSpatialCellDevice(position, inverseCellWidth, &particleCell)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  const float particleDiameter = particleRadius + particleRadius;
+  const float diameterSquared = particleDiameter * particleDiameter;
+  std::uint32_t pairCount = 0;
+  for (std::int32_t deltaX = -1; deltaX <= 1; ++deltaX) {
+    for (std::int32_t deltaY = -1; deltaY <= 1; ++deltaY) {
+      for (std::int32_t deltaZ = -1; deltaZ <= 1; ++deltaZ) {
+        SpatialHashValue neighborCell{};
+        if (!offsetSpatialCellDevice(particleCell, deltaX, deltaY, deltaZ, &neighborCell)) {
+          continue;
+        }
+        const std::uint64_t key =
+            spatialCellHashDevice(neighborCell.x, neighborCell.y, neighborCell.z);
+        const std::uint32_t begin = lowerHashBound(sortedKeys, particleCount, key);
+        const std::uint32_t end = upperHashBound(sortedKeys, particleCount, key);
+        for (std::uint32_t sortedIndex = begin; sortedIndex < end; ++sortedIndex) {
+          const SpatialHashValue value = sortedValues[sortedIndex];
+          if (!sameSpatialCell(value, neighborCell) || value.objectId <= particleIndex) {
+            continue;
+          }
+          if (value.objectId >= particleCount) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          bool contact = false;
+          if (!particlePairContact(position, positions[value.objectId], diameterSquared,
+                                   &contact)) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          pairCount += contact ? 1U : 0U;
+        }
+      }
+    }
+  }
+
+  std::uint32_t proxyContactCount = 0;
+  for (std::uint32_t proxyIndex = 0; proxyIndex < proxyCount; ++proxyIndex) {
+    bool contact = false;
+    if (!colliderProxyContact(position, particleRadius, colliderProxies[proxyIndex], &contact)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+    proxyContactCount += contact ? 1U : 0U;
+  }
+  pairCounts[particleIndex] = pairCount;
+  proxyCounts[particleIndex] = proxyContactCount;
+}
+
+__global__ void writeCollisionContactsKernel(
+    const Vec3* positions, const std::uint64_t* sortedKeys, const SpatialHashValue* sortedValues,
+    const ColliderProxy* colliderProxies, const std::uint32_t* pairCounts,
+    const std::uint32_t* proxyCounts, const std::uint32_t* pairOffsets,
+    const std::uint32_t* proxyOffsets, std::uint64_t* pairIds, std::uint64_t* proxyIds,
+    std::uint32_t particleCount, std::uint32_t proxyCount, std::uint32_t totalPairCount,
+    std::uint32_t totalProxyCount, float particleRadius, float inverseCellWidth,
+    std::uint32_t* numericalStatus) {
+  const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (particleIndex >= particleCount || *numericalStatus != 0) {
+    return;
+  }
+
+  const Vec3 position = positions[particleIndex];
+  SpatialHashValue particleCell{};
+  if (!positionToSpatialCellDevice(position, inverseCellWidth, &particleCell)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  const float particleDiameter = particleRadius + particleRadius;
+  const float diameterSquared = particleDiameter * particleDiameter;
+  std::uint32_t pairIndex = 0;
+  for (std::int32_t deltaX = -1; deltaX <= 1; ++deltaX) {
+    for (std::int32_t deltaY = -1; deltaY <= 1; ++deltaY) {
+      for (std::int32_t deltaZ = -1; deltaZ <= 1; ++deltaZ) {
+        SpatialHashValue neighborCell{};
+        if (!offsetSpatialCellDevice(particleCell, deltaX, deltaY, deltaZ, &neighborCell)) {
+          continue;
+        }
+        const std::uint64_t key =
+            spatialCellHashDevice(neighborCell.x, neighborCell.y, neighborCell.z);
+        const std::uint32_t begin = lowerHashBound(sortedKeys, particleCount, key);
+        const std::uint32_t end = upperHashBound(sortedKeys, particleCount, key);
+        for (std::uint32_t sortedIndex = begin; sortedIndex < end; ++sortedIndex) {
+          const SpatialHashValue value = sortedValues[sortedIndex];
+          if (!sameSpatialCell(value, neighborCell)) {
+            continue;
+          }
+          if (value.objectId >= particleCount) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          if (value.objectId <= particleIndex) {
+            continue;
+          }
+          bool contact = false;
+          if (!particlePairContact(position, positions[value.objectId], diameterSquared,
+                                   &contact)) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          if (!contact) {
+            continue;
+          }
+          const std::uint64_t outputIndex =
+              static_cast<std::uint64_t>(pairOffsets[particleIndex]) + pairIndex;
+          if (pairIndex >= pairCounts[particleIndex] || outputIndex >= totalPairCount) {
+            reportNumericalFailure(numericalStatus);
+            return;
+          }
+          pairIds[outputIndex] =
+              (static_cast<std::uint64_t>(particleIndex) << 32U) | value.objectId;
+          ++pairIndex;
+        }
+      }
+    }
+  }
+
+  std::uint32_t proxyIndexOut = 0;
+  for (std::uint32_t proxyIndex = 0; proxyIndex < proxyCount; ++proxyIndex) {
+    bool contact = false;
+    if (!colliderProxyContact(position, particleRadius, colliderProxies[proxyIndex], &contact)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+    if (!contact) {
+      continue;
+    }
+    const std::uint64_t outputIndex =
+        static_cast<std::uint64_t>(proxyOffsets[particleIndex]) + proxyIndexOut;
+    if (proxyIndexOut >= proxyCounts[particleIndex] || outputIndex >= totalProxyCount) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+    proxyIds[outputIndex] = (static_cast<std::uint64_t>(particleIndex) << 32U) | proxyIndex;
+    ++proxyIndexOut;
+  }
+
+  if (pairIndex != pairCounts[particleIndex] || proxyIndexOut != proxyCounts[particleIndex]) {
+    reportNumericalFailure(numericalStatus);
+  }
+}
+
 __global__ void reducePairLayerKernel(const float* input, float* output, std::size_t inputCount) {
   const std::size_t outputCount = inputCount / 2 + inputCount % 2;
   const std::size_t firstOutput = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -223,6 +831,7 @@ class CudaBackend final : public Backend {
     }
     (void)cudaFree(reductionScratchA_);
     (void)cudaFree(reductionScratchB_);
+    (void)cudaFree(sortScratch_);
   }
 
   [[nodiscard]] BackendKind kind() const noexcept override { return BackendKind::kCuda; }
@@ -377,8 +986,13 @@ class CudaBackend final : public Backend {
       case KernelId::kUpdateVelocity:
         return dispatchUpdateVelocity(dispatch);
       case KernelId::kBuildSpatialHash:
+        return dispatchBuildSpatialHash(dispatch);
       case KernelId::kSolveCollisions:
-        return Result::kUnsupported;
+        return dispatchSolveCollisions(dispatch);
+      case KernelId::kCountCollisionContacts:
+        return dispatchCountCollisionContacts(dispatch);
+      case KernelId::kWriteCollisionContacts:
+        return dispatchWriteCollisionContacts(dispatch);
     }
     return Result::kUnsupported;
   }
@@ -719,6 +1333,270 @@ class CudaBackend final : public Backend {
     return cudaResult(cudaGetLastError());
   }
 
+  [[nodiscard]] Result dispatchBuildSpatialHash(const DispatchDesc& dispatch) noexcept {
+    BuildSpatialHashKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments) ||
+        !hasLaunchCoverage(dispatch, arguments.particleCount) ||
+        arguments.particleCount > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
+        !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        !areDistinct(arguments.positions, arguments.unsortedKeys, arguments.unsortedValues,
+                     arguments.sortedKeys, arguments.sortedValues, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positions = nullptr;
+    std::uint64_t* unsortedKeys = nullptr;
+    SpatialHashValue* unsortedValues = nullptr;
+    std::uint64_t* sortedKeys = nullptr;
+    SpatialHashValue* sortedValues = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.unsortedKeys, arguments.particleCount, &unsortedKeys);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.unsortedValues, arguments.particleCount, &unsortedValues);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.sortedKeys, arguments.particleCount, &sortedKeys);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.sortedValues, arguments.particleCount, &sortedValues);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    buildSpatialHashKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, unsortedKeys, unsortedValues, arguments.particleCount,
+        arguments.inverseCellWidth, numericalStatus);
+    result = cudaResult(cudaGetLastError());
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    std::size_t requiredScratchBytes = 0;
+    result = cudaResult(cub::DeviceRadixSort::SortPairs(nullptr, requiredScratchBytes, unsortedKeys,
+                                                        sortedKeys, unsortedValues, sortedValues,
+                                                        static_cast<int>(arguments.particleCount)));
+    if (result == Result::kSuccess) {
+      result = ensureSortScratch(requiredScratchBytes);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    return cudaResult(cub::DeviceRadixSort::SortPairs(
+        sortScratch_, requiredScratchBytes, unsortedKeys, sortedKeys, unsortedValues, sortedValues,
+        static_cast<int>(arguments.particleCount)));
+  }
+
+  [[nodiscard]] Result dispatchSolveCollisions(const DispatchDesc& dispatch) noexcept {
+    SolveCollisionsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float particleDiameter = arguments.particleRadius + arguments.particleRadius;
+    const float diameterSquared = particleDiameter * particleDiameter;
+    if (!hasLaunchCoverage(dispatch, arguments.particleCount) ||
+        !std::isfinite(arguments.particleRadius) || arguments.particleRadius <= 0.0F ||
+        !std::isfinite(particleDiameter) || particleDiameter <= 0.0F ||
+        !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
+        !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        !areDistinct(arguments.positionsIn, arguments.positionsOut, arguments.inverseMasses,
+                     arguments.sortedKeys, arguments.sortedValues, arguments.colliderProxies,
+                     arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positionsIn = nullptr;
+    Vec3* positionsOut = nullptr;
+    const float* inverseMasses = nullptr;
+    const std::uint64_t* sortedKeys = nullptr;
+    const SpatialHashValue* sortedValues = nullptr;
+    const ColliderProxy* colliderProxies = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveConst(arguments.positionsIn, arguments.particleCount, &positionsIn);
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.positionsOut, arguments.particleCount, &positionsOut);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.inverseMasses, arguments.particleCount, &inverseMasses);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedKeys, arguments.particleCount, &sortedKeys);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedValues, arguments.particleCount, &sortedValues);
+    }
+    if (result == Result::kSuccess && arguments.proxyCount != 0) {
+      result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    solveCollisionsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positionsIn, positionsOut, inverseMasses, sortedKeys, sortedValues, colliderProxies,
+        arguments.particleCount, arguments.proxyCount, arguments.particleRadius,
+        arguments.inverseCellWidth, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchCountCollisionContacts(const DispatchDesc& dispatch) noexcept {
+    CountCollisionContactsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float particleDiameter = arguments.particleRadius + arguments.particleRadius;
+    const float diameterSquared = particleDiameter * particleDiameter;
+    if (!hasLaunchCoverage(dispatch, arguments.particleCount) ||
+        !std::isfinite(arguments.particleRadius) || arguments.particleRadius <= 0.0F ||
+        !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
+        !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        !areDistinct(arguments.positions, arguments.sortedKeys, arguments.sortedValues,
+                     arguments.colliderProxies, arguments.pairCounts, arguments.proxyCounts,
+                     arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positions = nullptr;
+    const std::uint64_t* sortedKeys = nullptr;
+    const SpatialHashValue* sortedValues = nullptr;
+    const ColliderProxy* colliderProxies = nullptr;
+    std::uint32_t* pairCounts = nullptr;
+    std::uint32_t* proxyCounts = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedKeys, arguments.particleCount, &sortedKeys);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedValues, arguments.particleCount, &sortedValues);
+    }
+    if (result == Result::kSuccess && arguments.proxyCount != 0) {
+      result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.pairCounts, arguments.particleCount, &pairCounts);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.proxyCounts, arguments.particleCount, &proxyCounts);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    countCollisionContactsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, sortedKeys, sortedValues, colliderProxies, pairCounts, proxyCounts,
+        arguments.particleCount, arguments.proxyCount, arguments.particleRadius,
+        arguments.inverseCellWidth, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchWriteCollisionContacts(const DispatchDesc& dispatch) noexcept {
+    WriteCollisionContactsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float particleDiameter = arguments.particleRadius + arguments.particleRadius;
+    const float diameterSquared = particleDiameter * particleDiameter;
+    if (!hasLaunchCoverage(dispatch, arguments.particleCount) ||
+        !std::isfinite(arguments.particleRadius) || arguments.particleRadius <= 0.0F ||
+        !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
+        !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        !areDistinct(arguments.positions, arguments.sortedKeys, arguments.sortedValues,
+                     arguments.colliderProxies, arguments.pairCounts, arguments.proxyCounts,
+                     arguments.pairOffsets, arguments.proxyOffsets, arguments.pairIds,
+                     arguments.proxyIds, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positions = nullptr;
+    const std::uint64_t* sortedKeys = nullptr;
+    const SpatialHashValue* sortedValues = nullptr;
+    const ColliderProxy* colliderProxies = nullptr;
+    const std::uint32_t* pairCounts = nullptr;
+    const std::uint32_t* proxyCounts = nullptr;
+    const std::uint32_t* pairOffsets = nullptr;
+    const std::uint32_t* proxyOffsets = nullptr;
+    std::uint64_t* pairIds = nullptr;
+    std::uint64_t* proxyIds = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedKeys, arguments.particleCount, &sortedKeys);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.sortedValues, arguments.particleCount, &sortedValues);
+    }
+    if (result == Result::kSuccess && arguments.proxyCount != 0) {
+      result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.pairCounts, arguments.particleCount, &pairCounts);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.proxyCounts, arguments.particleCount, &proxyCounts);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.pairOffsets, arguments.particleCount, &pairOffsets);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.proxyOffsets, arguments.particleCount, &proxyOffsets);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          resolveMutable(arguments.pairIds,
+                         arguments.totalPairCount == 0 ? 1U : arguments.totalPairCount, &pairIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.proxyIds,
+                              arguments.totalProxyCount == 0 ? 1U : arguments.totalProxyCount,
+                              &proxyIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    writeCollisionContactsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, sortedKeys, sortedValues, colliderProxies, pairCounts, proxyCounts, pairOffsets,
+        proxyOffsets, pairIds, proxyIds, arguments.particleCount, arguments.proxyCount,
+        arguments.totalPairCount, arguments.totalProxyCount, arguments.particleRadius,
+        arguments.inverseCellWidth, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result ensureSortScratch(std::size_t sizeBytes) noexcept {
+    if (sizeBytes <= sortScratchCapacity_) {
+      return Result::kSuccess;
+    }
+    Result result = sync();
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    void* newScratch = nullptr;
+    result = cudaResult(cudaMalloc(&newScratch, sizeBytes));
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    (void)cudaFree(sortScratch_);
+    sortScratch_ = newScratch;
+    sortScratchCapacity_ = sizeBytes;
+    return Result::kSuccess;
+  }
+
   [[nodiscard]] Result ensureReductionScratch(std::size_t elementCount) noexcept {
     if (elementCount <= reductionScratchCapacity_) {
       return Result::kSuccess;
@@ -766,6 +1644,8 @@ class CudaBackend final : public Backend {
   float* reductionScratchA_ = nullptr;
   float* reductionScratchB_ = nullptr;
   std::size_t reductionScratchCapacity_ = 0;
+  void* sortScratch_ = nullptr;
+  std::size_t sortScratchCapacity_ = 0;
 };
 
 }  // namespace
