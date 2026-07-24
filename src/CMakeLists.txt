@@ -1,4 +1,10 @@
-add_library(apx_core STATIC core/bootstrap.cpp)
+add_library(
+  apx_core STATIC
+  core/bootstrap.cpp
+  core/math_types.h
+  core/particles.h
+  core/world.cpp
+  core/world.h)
 target_include_directories(
   apx_core
   PUBLIC
