@@ -1,0 +1,161 @@
+#pragma once
+
+#include <stdint.h>
+
+#if defined(_WIN32)
+#if defined(APX_C_API_EXPORTS)
+#define APX_API __declspec(dllexport)
+#else
+#define APX_API __declspec(dllimport)
+#endif
+#define APX_CALL __cdecl
+#elif defined(__GNUC__) || defined(__clang__)
+#define APX_API __attribute__((visibility("default")))
+#define APX_CALL
+#else
+#define APX_API
+#define APX_CALL
+#endif
+
+#if defined(__cplusplus)
+#define APX_NOEXCEPT noexcept
+extern "C" {
+#else
+#define APX_NOEXCEPT
+#endif
+
+#define APX_ABI_VERSION_MAJOR UINT32_C(0)
+#define APX_ABI_VERSION_MINOR UINT32_C(0)
+#define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
+
+typedef int32_t ApxResult;
+
+#define APX_RESULT_SUCCESS ((ApxResult)0)
+#define APX_RESULT_INVALID_ARGUMENT ((ApxResult)1)
+#define APX_RESULT_INVALID_HANDLE ((ApxResult)2)
+#define APX_RESULT_INVALID_STATE ((ApxResult)3)
+#define APX_RESULT_CAPACITY_EXCEEDED ((ApxResult)4)
+#define APX_RESULT_OUT_OF_MEMORY ((ApxResult)5)
+#define APX_RESULT_UNSUPPORTED ((ApxResult)6)
+#define APX_RESULT_NUMERICAL_FAILURE ((ApxResult)7)
+#define APX_RESULT_BACKEND_ERROR ((ApxResult)8)
+#define APX_RESULT_INTERNAL_ERROR ((ApxResult)9)
+#define APX_RESULT_ALREADY_MAPPED ((ApxResult)10)
+#define APX_RESULT_NOT_MAPPED ((ApxResult)11)
+
+typedef uint32_t ApxBackendKind;
+
+#define APX_BACKEND_CPU ((ApxBackendKind)0)
+#define APX_BACKEND_CUDA ((ApxBackendKind)1)
+
+typedef uint32_t ApxColliderProxyType;
+
+#define APX_COLLIDER_SPHERE ((ApxColliderProxyType)0)
+#define APX_COLLIDER_CAPSULE ((ApxColliderProxyType)1)
+#define APX_COLLIDER_PLANE ((ApxColliderProxyType)2)
+
+typedef struct ApxWorld ApxWorld;
+typedef ApxWorld* ApxWorldHandle;
+
+typedef struct ApxVec3 {
+  float x;
+  float y;
+  float z;
+} ApxVec3;
+
+typedef struct ApxVec4 {
+  float x;
+  float y;
+  float z;
+  float w;
+} ApxVec4;
+
+typedef struct ApxWorldDesc {
+  uint32_t structSize;
+  ApxBackendKind backend;
+  float fixedTimeStep;
+  uint32_t solverIterations;
+  ApxVec3 gravity;
+  /* Zero disables all Phase 0 collision work. */
+  float particleRadius;
+  uint32_t initialParticleCapacity;
+  /* Reserved fields must be zero. */
+  uint32_t reserved[3];
+} ApxWorldDesc;
+
+typedef struct ApxParticleDesc {
+  ApxVec3 position;
+  ApxVec3 velocity;
+  float inverseMass;
+} ApxParticleDesc;
+
+typedef struct ApxDistanceConstraintDesc {
+  uint32_t particleA;
+  uint32_t particleB;
+  float restLength;
+  float compliance;
+} ApxDistanceConstraintDesc;
+
+/*
+ * Proxy IDs are their stable caller-array indices.
+ * Zero-initialize the full structure before filling it. Reserved and unused
+ * fields must remain zero.
+ * sphere:  data0=(center.xyz, radius)
+ * capsule: data0=(pointA.xyz, radius), data1=(pointB.xyz, 0)
+ * plane:   data0=(normal.xyz, offset)
+ */
+typedef struct ApxColliderProxy {
+  ApxColliderProxyType type;
+  uint32_t reserved[3];
+  ApxVec4 data0;
+  ApxVec4 data1;
+} ApxColliderProxy;
+
+/*
+ * A successful map returns a blocking, host-readable snapshot of contiguous
+ * ApxVec3 positions. The pointer is read-only and remains valid until unmap or
+ * world destruction. An empty view has a null data pointer and retains the
+ * ApxVec3 stride.
+ */
+typedef struct ApxBufferView {
+  const void* data;
+  uint64_t sizeBytes;
+  uint32_t elementCount;
+  uint32_t elementStrideBytes;
+} ApxBufferView;
+
+APX_API ApxResult APX_CALL apxGetAbiVersion(uint32_t* outMajor, uint32_t* outMinor) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxCreateWorld(const ApxWorldDesc* desc,
+                                          ApxWorldHandle* outWorld) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxDestroyWorld(ApxWorldHandle world) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxAddParticles(ApxWorldHandle world, const ApxParticleDesc* particles,
+                                           uint32_t count,
+                                           uint32_t* outFirstParticleId) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxAddDistanceConstraints(ApxWorldHandle world,
+                                                     const ApxDistanceConstraintDesc* constraints,
+                                                     uint32_t count,
+                                                     uint32_t* outFirstConstraintId) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
+                                                 const ApxColliderProxy* proxies,
+                                                 uint32_t count) APX_NOEXCEPT;
+
+/*
+ * frameDeltaTime is accumulated and only complete fixed substeps execute.
+ * The first successful positive-time step seals particle/constraint topology;
+ * step(0) does not seal it.
+ */
+APX_API ApxResult APX_CALL apxStep(ApxWorldHandle world, float frameDeltaTime) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxMapParticleBuffer(ApxWorldHandle world,
+                                                ApxBufferView* outView) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxUnmapParticleBuffer(ApxWorldHandle world) APX_NOEXCEPT;
+
+#if defined(__cplusplus)
+} /* extern "C" */
+#endif

@@ -1,0 +1,11 @@
+LIBRARY adaptorphysx
+EXPORTS
+  apxGetAbiVersion
+  apxCreateWorld
+  apxDestroyWorld
+  apxAddParticles
+  apxAddDistanceConstraints
+  apxSetColliderProxies
+  apxStep
+  apxMapParticleBuffer
+  apxUnmapParticleBuffer
