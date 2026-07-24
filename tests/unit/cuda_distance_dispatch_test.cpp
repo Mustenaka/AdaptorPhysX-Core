@@ -42,18 +42,43 @@ void addConstraint(World* world, const DistanceConstraintDesc& constraint) {
   ASSERT_EQ(first, 0U);
 }
 
+void expectCpuAndCudaNumericalFailure(World* world, bool detectViaDownload) {
+  std::unique_ptr<CudaDistancePipeline> pipeline;
+  ASSERT_EQ(CudaDistancePipeline::create(*world, &pipeline), Result::kSuccess);
+  ASSERT_NE(pipeline, nullptr);
+
+  const float frameDeltaTime = world->config().fixedTimeStep * 2.0F;
+  EXPECT_EQ(world->step(frameDeltaTime), WorldResult::kNumericalFailure);
+  ASSERT_EQ(pipeline->step(frameDeltaTime), Result::kSuccess);
+  if (!world->distanceConstraints().empty()) {
+    EXPECT_EQ(pipeline->enqueuedLambdaClearCount(), 2U);
+  }
+
+  DistancePipelineSnapshot snapshot;
+  if (detectViaDownload) {
+    EXPECT_EQ(pipeline->download(&snapshot), Result::kNumericalFailure);
+  } else {
+    EXPECT_EQ(pipeline->sync(), Result::kNumericalFailure);
+  }
+  EXPECT_EQ(pipeline->download(&snapshot), Result::kNumericalFailure);
+  EXPECT_EQ(pipeline->step(world->config().fixedTimeStep), Result::kNumericalFailure);
+  EXPECT_EQ(pipeline->sync(), Result::kNumericalFailure);
+}
+
 TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndStream) {
   auto backend = createCudaBackend();
   auto foreignBackend = createCudaBackend();
   ASSERT_NE(backend, nullptr);
   ASSERT_NE(foreignBackend, nullptr);
 
-  std::array<Buffer, 4> buffers{};
+  std::array<Buffer, 5> buffers{};
   for (std::size_t index = 0; index < 3; ++index) {
     ASSERT_EQ(backend->allocate(sizeof(Vec3), BufferUsage::kStorage, &buffers[index]),
               Result::kSuccess);
   }
   ASSERT_EQ(backend->allocate(sizeof(float), BufferUsage::kStorage, &buffers[3]), Result::kSuccess);
+  ASSERT_EQ(backend->allocate(sizeof(std::uint32_t), BufferUsage::kStorage, &buffers[4]),
+            Result::kSuccess);
   Buffer foreignPositions;
   Buffer smallPositions;
   ASSERT_EQ(foreignBackend->allocate(sizeof(Vec3), BufferUsage::kStorage, &foreignPositions),
@@ -64,6 +89,7 @@ TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndSt
   const Vec3 initialPosition{1.0F, 2.0F, 3.0F};
   const Vec3 initialVelocity{4.0F, 5.0F, 6.0F};
   const float inverseMass = 1.0F;
+  const std::uint32_t initialStatus = 0;
   ASSERT_EQ(backend->upload(buffers[0], 0, &initialPosition, sizeof(initialPosition)),
             Result::kSuccess);
   ASSERT_EQ(backend->upload(buffers[1], 0, &initialPosition, sizeof(initialPosition)),
@@ -71,9 +97,11 @@ TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndSt
   ASSERT_EQ(backend->upload(buffers[2], 0, &initialVelocity, sizeof(initialVelocity)),
             Result::kSuccess);
   ASSERT_EQ(backend->upload(buffers[3], 0, &inverseMass, sizeof(inverseMass)), Result::kSuccess);
+  ASSERT_EQ(backend->upload(buffers[4], 0, &initialStatus, sizeof(initialStatus)),
+            Result::kSuccess);
 
-  IntegrateKernelArgs arguments{
-      buffers[0], buffers[1], buffers[2], buffers[3], 1, 0.25F, Vec3{0.0F, -8.0F, 0.0F}};
+  IntegrateKernelArgs arguments{buffers[0], buffers[1], buffers[2], buffers[3],
+                                buffers[4], 1,          0.25F,      Vec3{0.0F, -8.0F, 0.0F}};
   KernelArg kernelArgument{&arguments, sizeof(arguments)};
   DispatchDesc dispatch{KernelId::kIntegrate, Dim3{1, 1, 1}, Dim3{1, 1, 1}, &kernelArgument, 1, {}};
   ASSERT_EQ(backend->dispatch(dispatch), Result::kSuccess);
@@ -89,7 +117,8 @@ TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndSt
   EXPECT_FLOAT_EQ(actualPosition.y, 2.75F);
   EXPECT_FLOAT_EQ(actualPosition.z, 4.5F);
 
-  arguments = IntegrateKernelArgs{buffers[0], buffers[1], buffers[2], buffers[3], 1, 0.25F, Vec3{}};
+  arguments = IntegrateKernelArgs{buffers[0], buffers[1], buffers[2], buffers[3],
+                                  buffers[4], 1,          0.25F,      Vec3{}};
   kernelArgument = KernelArg{&arguments, sizeof(arguments)};
   dispatch =
       DispatchDesc{KernelId::kIntegrate, Dim3{1, 1, 1}, Dim3{1, 1, 1}, &kernelArgument, 1, {}};
@@ -129,6 +158,39 @@ TEST(CudaDistanceDispatch, CopiesArgumentsAndRejectsInvalidShapeOwnerBoundsAndSt
   arguments.positions = buffers[0];
   arguments.deltaTime = 0.0F;
   EXPECT_EQ(backend->dispatch(dispatch), Result::kInvalidArgument);
+
+  const Vec3 overflowPosition{1.0F, 2.0F, 3.0F};
+  const Vec3 overflowPrevious{-0.0F, -2.0F, -3.0F};
+  const Vec3 overflowVelocity{std::numeric_limits<float>::max(), 5.0F, 6.0F};
+  const std::uint32_t clearStatus = 0;
+  ASSERT_EQ(backend->upload(buffers[0], 0, &overflowPosition, sizeof(overflowPosition)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->upload(buffers[1], 0, &overflowPrevious, sizeof(overflowPrevious)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->upload(buffers[2], 0, &overflowVelocity, sizeof(overflowVelocity)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->upload(buffers[4], 0, &clearStatus, sizeof(clearStatus)), Result::kSuccess);
+  arguments.deltaTime = 1.0F;
+  arguments.gravity = Vec3{std::numeric_limits<float>::max(), 0.0F, 0.0F};
+  ASSERT_EQ(backend->dispatch(dispatch), Result::kSuccess);
+  ASSERT_EQ(backend->sync(), Result::kSuccess);
+
+  std::uint32_t numericalStatus = 0;
+  Vec3 positionAfterOverflow{};
+  Vec3 previousAfterOverflow{};
+  Vec3 velocityAfterOverflow{};
+  ASSERT_EQ(backend->download(buffers[4], 0, &numericalStatus, sizeof(numericalStatus)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->download(buffers[0], 0, &positionAfterOverflow, sizeof(positionAfterOverflow)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->download(buffers[1], 0, &previousAfterOverflow, sizeof(previousAfterOverflow)),
+            Result::kSuccess);
+  ASSERT_EQ(backend->download(buffers[2], 0, &velocityAfterOverflow, sizeof(velocityAfterOverflow)),
+            Result::kSuccess);
+  EXPECT_EQ(numericalStatus, 1U);
+  expectVec3BitsEqual(positionAfterOverflow, overflowPosition);
+  expectVec3BitsEqual(previousAfterOverflow, overflowPrevious);
+  expectVec3BitsEqual(velocityAfterOverflow, overflowVelocity);
 
   dispatch.kernel = KernelId::kBuildSpatialHash;
   EXPECT_EQ(backend->dispatch(dispatch), Result::kUnsupported);
@@ -240,6 +302,53 @@ TEST(CudaDistancePipeline, SkipsZeroDistanceConstraintWithoutNonFiniteState) {
   }
   ASSERT_EQ(snapshot.lambdas.size(), 1U);
   EXPECT_FLOAT_EQ(snapshot.lambdas[0], 0.0F);
+}
+
+TEST(CudaDistancePipeline, SurfacesIntegrationSolveAndVelocityOverflowAsStickyNumericalFailure) {
+  {
+    WorldConfig config{};
+    config.fixedTimeStep = 1.0F;
+    config.solverIterations = 1;
+    config.gravity = Vec3{std::numeric_limits<float>::max(), 0.0F, 0.0F};
+    World world(config);
+    const ParticleDesc particle{
+        Vec3{},
+        Vec3{std::numeric_limits<float>::max(), 0.0F, 0.0F},
+        1.0F,
+    };
+    addParticles(&world, &particle, 1);
+    expectCpuAndCudaNumericalFailure(&world, true);
+  }
+
+  {
+    WorldConfig config{};
+    config.fixedTimeStep = 1.0F;
+    config.solverIterations = 1;
+    config.gravity = Vec3{};
+    World world(config);
+    const std::array<ParticleDesc, 2> particles{{
+        {Vec3{std::numeric_limits<float>::max(), 0.0F, 0.0F}, Vec3{}, 1.0F},
+        {Vec3{-std::numeric_limits<float>::max(), 0.0F, 0.0F}, Vec3{}, 1.0F},
+    }};
+    addParticles(&world, particles.data(), particles.size());
+    addConstraint(&world, DistanceConstraintDesc{0, 1, 1.0F, 0.0F});
+    expectCpuAndCudaNumericalFailure(&world, false);
+  }
+
+  {
+    WorldConfig config{};
+    config.fixedTimeStep = 1.0e-20F;
+    config.solverIterations = 1;
+    config.gravity = Vec3{};
+    World world(config);
+    const std::array<ParticleDesc, 2> particles{{
+        {Vec3{-8.0e18F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+        {Vec3{8.0e18F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+    }};
+    addParticles(&world, particles.data(), particles.size());
+    addConstraint(&world, DistanceConstraintDesc{0, 1, 0.0F, 0.0F});
+    expectCpuAndCudaNumericalFailure(&world, false);
+  }
 }
 
 }  // namespace

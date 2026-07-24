@@ -1,3 +1,5 @@
+#include "compute/cuda/cuda_distance_pipeline.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +10,6 @@
 #include <vector>
 
 #include "compute/cuda/cuda_backend.h"
-#include "compute/cuda/cuda_distance_pipeline.h"
 #include "compute/distance_kernel_args.h"
 #include "core/world.h"
 
@@ -40,7 +41,7 @@ template <typename Arguments>
 
 class CudaDistancePipeline::Impl final {
  public:
-  [[nodiscard]] Result initialize(const World& source) noexcept {
+  [[nodiscard]] Result initialize(const World& source) {
     if (!source.isNumericallyValid() ||
         source.particles().size() > std::numeric_limits<std::uint32_t>::max() ||
         source.distanceConstraints().size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -105,12 +106,19 @@ class CudaDistancePipeline::Impl final {
     if (result == Result::kSuccess) {
       result = allocateAndUpload(constraintOrder_, &constraintOrderBuffer_);
     }
+    if (result == Result::kSuccess) {
+      result = backend_->allocate(sizeof(std::uint32_t), BufferUsage::kStorage, &numericalStatus_);
+    }
+    if (result == Result::kSuccess) {
+      const std::uint32_t initialStatus = 0;
+      result = backend_->upload(numericalStatus_, 0, &initialStatus, sizeof(initialStatus));
+    }
     return result;
   }
 
   [[nodiscard]] Result step(float frameDeltaTime, std::uint32_t* outCompletedSubsteps) noexcept {
-    if (poisoned_) {
-      return Result::kBackendError;
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
     }
     if (!std::isfinite(frameDeltaTime) || frameDeltaTime < 0.0F) {
       return Result::kInvalidArgument;
@@ -124,8 +132,7 @@ class CudaDistancePipeline::Impl final {
 
     const float pendingTime = accumulatedTime_ + frameDeltaTime;
     if (!std::isfinite(pendingTime)) {
-      poisoned_ = true;
-      return Result::kBackendError;
+      return setTerminal(Result::kNumericalFailure);
     }
 
     const float substepQuotient = pendingTime / config_.fixedTimeStep;
@@ -148,8 +155,7 @@ class CudaDistancePipeline::Impl final {
       remainder -= config_.fixedTimeStep;
     }
     if (!std::isfinite(remainder) || remainder < 0.0F) {
-      poisoned_ = true;
-      return Result::kBackendError;
+      return setTerminal(Result::kNumericalFailure);
     }
     if (substepCount > std::numeric_limits<std::uint64_t>::max() - completedSubstepCount_) {
       return Result::kOutOfBounds;
@@ -161,8 +167,7 @@ class CudaDistancePipeline::Impl final {
     for (std::uint32_t substep = 0; substep < substepCount; ++substep) {
       const Result result = enqueueFixedSubstep();
       if (result != Result::kSuccess) {
-        poisoned_ = true;
-        return result;
+        return setTerminal(result);
       }
     }
 
@@ -174,20 +179,15 @@ class CudaDistancePipeline::Impl final {
     return Result::kSuccess;
   }
 
-  [[nodiscard]] Result sync() noexcept {
-    if (backend_ == nullptr) {
-      return Result::kBackendError;
-    }
-    const Result result = backend_->sync();
-    if (result != Result::kSuccess) {
-      poisoned_ = true;
-    }
-    return result;
-  }
+  [[nodiscard]] Result sync() noexcept { return synchronizeAndCheckNumericalStatus(); }
 
   [[nodiscard]] Result download(DistancePipelineSnapshot* outSnapshot) noexcept {
     if (outSnapshot == nullptr || backend_ == nullptr) {
       return Result::kInvalidArgument;
+    }
+    const Result synchronizationResult = synchronizeAndCheckNumericalStatus();
+    if (synchronizationResult != Result::kSuccess) {
+      return synchronizationResult;
     }
 
     DistancePipelineSnapshot snapshot;
@@ -229,8 +229,7 @@ class CudaDistancePipeline::Impl final {
       result = downloadBuffer(constraintOrderBuffer_, &snapshot.constraintOrder);
     }
     if (result != Result::kSuccess) {
-      poisoned_ = true;
-      return result;
+      return setTerminal(result);
     }
 
     *outSnapshot = std::move(snapshot);
@@ -254,6 +253,35 @@ class CudaDistancePipeline::Impl final {
   }
 
  private:
+  [[nodiscard]] Result setTerminal(Result result) noexcept {
+    terminalResult_ = result;
+    return result;
+  }
+
+  [[nodiscard]] Result synchronizeAndCheckNumericalStatus() noexcept {
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
+    }
+    if (backend_ == nullptr || !static_cast<bool>(numericalStatus_)) {
+      return setTerminal(Result::kBackendError);
+    }
+
+    Result result = backend_->sync();
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+
+    std::uint32_t numericalStatus = 0;
+    result = backend_->download(numericalStatus_, 0, &numericalStatus, sizeof(numericalStatus));
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+    if (numericalStatus != 0) {
+      return setTerminal(Result::kNumericalFailure);
+    }
+    return Result::kSuccess;
+  }
+
   template <typename Element>
   [[nodiscard]] Result allocateAndUpload(const std::vector<Element>& source,
                                          Buffer* outBuffer) noexcept {
@@ -293,7 +321,11 @@ class CudaDistancePipeline::Impl final {
   [[nodiscard]] Result enqueueFixedSubstep() noexcept {
     Result result = Result::kSuccess;
     if (constraintCount_ != 0) {
-      const ClearLambdasKernelArgs clearArguments{lambdas_, constraintCount_};
+      const ClearLambdasKernelArgs clearArguments{
+          lambdas_,
+          numericalStatus_,
+          constraintCount_,
+      };
       result = enqueue(KernelId::kClearLambdas, clearArguments, constraintCount_);
       if (result != Result::kSuccess) {
         return result;
@@ -303,8 +335,8 @@ class CudaDistancePipeline::Impl final {
 
     if (particleCount_ != 0) {
       const IntegrateKernelArgs integrateArguments{
-          positions_,     previousPositions_,    velocities_,     inverseMasses_,
-          particleCount_, config_.fixedTimeStep, config_.gravity,
+          positions_,       previousPositions_, velocities_,           inverseMasses_,
+          numericalStatus_, particleCount_,     config_.fixedTimeStep, config_.gravity,
       };
       result = enqueue(KernelId::kIntegrate, integrateArguments, particleCount_);
       if (result != Result::kSuccess) {
@@ -321,9 +353,10 @@ class CudaDistancePipeline::Impl final {
           continue;
         }
         const SolveDistanceKernelArgs solveArguments{
-            positions_,   inverseMasses_, particleAIds_,          particleBIds_,  restLengths_,
-            compliances_, lambdas_,       constraintOrderBuffer_, particleCount_, constraintCount_,
-            begin,        colorCount,     config_.fixedTimeStep,
+            positions_,       inverseMasses_,        particleAIds_,    particleBIds_,
+            restLengths_,     compliances_,          lambdas_,         constraintOrderBuffer_,
+            numericalStatus_, particleCount_,        constraintCount_, begin,
+            colorCount,       config_.fixedTimeStep,
         };
         result = enqueue(KernelId::kSolveDistance, solveArguments, colorCount);
         if (result != Result::kSuccess) {
@@ -334,8 +367,13 @@ class CudaDistancePipeline::Impl final {
 
     if (particleCount_ != 0) {
       const UpdateVelocityKernelArgs updateArguments{
-          positions_,     previousPositions_, velocities_,
-          inverseMasses_, particleCount_,     1.0F / config_.fixedTimeStep,
+          positions_,
+          previousPositions_,
+          velocities_,
+          inverseMasses_,
+          numericalStatus_,
+          particleCount_,
+          1.0F / config_.fixedTimeStep,
       };
       result = enqueue(KernelId::kUpdateVelocity, updateArguments, particleCount_);
     }
@@ -354,6 +392,7 @@ class CudaDistancePipeline::Impl final {
   Buffer compliances_{};
   Buffer lambdas_{};
   Buffer constraintOrderBuffer_{};
+  Buffer numericalStatus_{};
   std::vector<std::uint32_t> constraintOrder_;
   std::vector<std::uint32_t> colorOffsets_;
   std::uint32_t particleCount_ = 0;
@@ -361,7 +400,7 @@ class CudaDistancePipeline::Impl final {
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   std::uint64_t enqueuedLambdaClearCount_ = 0;
-  bool poisoned_ = false;
+  Result terminalResult_ = Result::kSuccess;
 };
 
 Result CudaDistancePipeline::create(const World& source,

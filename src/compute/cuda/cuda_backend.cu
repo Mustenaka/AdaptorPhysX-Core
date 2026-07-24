@@ -24,11 +24,20 @@ constexpr std::uint32_t kMaximumThreadsPerBlock = 1024;
 
 __global__ void probeKernel() {}
 
+__device__ void reportNumericalFailure(std::uint32_t* numericalStatus) {
+  atomicExch(numericalStatus, 1U);
+}
+
+__device__ bool isFiniteVec3(Vec3 value) {
+  return isfinite(value.x) && isfinite(value.y) && isfinite(value.z);
+}
+
 __global__ void integrateKernel(Vec3* positions, Vec3* previousPositions, Vec3* velocities,
                                 const float* inverseMasses, std::uint32_t particleCount,
-                                float deltaTime, Vec3 gravity) {
+                                float deltaTime, Vec3 gravity, std::uint32_t* numericalStatus) {
   const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (particleIndex >= particleCount || inverseMasses[particleIndex] == 0.0F) {
+  if (particleIndex >= particleCount || *numericalStatus != 0 ||
+      inverseMasses[particleIndex] == 0.0F) {
     return;
   }
 
@@ -44,16 +53,21 @@ __global__ void integrateKernel(Vec3* positions, Vec3* previousPositions, Vec3* 
       previousPosition.y + nextVelocity.y * deltaTime,
       previousPosition.z + nextVelocity.z * deltaTime,
   };
+  if (!isFiniteVec3(nextVelocity) || !isFiniteVec3(nextPosition)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
 
   previousPositions[particleIndex] = previousPosition;
   velocities[particleIndex] = nextVelocity;
   positions[particleIndex] = nextPosition;
 }
 
-__global__ void clearLambdasKernel(float* lambdas, std::uint32_t constraintCount) {
+__global__ void clearLambdasKernel(float* lambdas, std::uint32_t constraintCount,
+                                   const std::uint32_t* numericalStatus) {
   const std::size_t constraintIndex =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (constraintIndex < constraintCount) {
+  if (constraintIndex < constraintCount && *numericalStatus == 0) {
     lambdas[constraintIndex] = 0.0F;
   }
 }
@@ -65,9 +79,9 @@ __global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
                                     const std::uint32_t* constraintOrder,
                                     std::uint32_t particleCount, std::uint32_t constraintCount,
                                     std::uint32_t orderOffset, std::uint32_t colorConstraintCount,
-                                    float deltaTime) {
+                                    float deltaTime, std::uint32_t* numericalStatus) {
   const std::size_t colorIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (colorIndex >= colorConstraintCount) {
+  if (colorIndex >= colorConstraintCount || *numericalStatus != 0) {
     return;
   }
 
@@ -89,6 +103,10 @@ __global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
       positionA.z - positionB.z,
   };
   const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+  if (!isfinite(distanceSquared)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
   if (distanceSquared == 0.0F) {
     return;
   }
@@ -104,6 +122,10 @@ __global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
   const float deltaTimeSquared = deltaTime * deltaTime;
   const float alphaTilde = compliances[constraintIndex] / deltaTimeSquared;
   const float denominator = inverseMassA + inverseMassB + alphaTilde;
+  if (!isfinite(alphaTilde) || !isfinite(denominator)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
   if (denominator == 0.0F) {
     return;
   }
@@ -111,41 +133,55 @@ __global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
   const float constraintValue = distance - restLengths[constraintIndex];
   const float previousLambda = lambdas[constraintIndex];
   const float deltaLambda = (-constraintValue - alphaTilde * previousLambda) / denominator;
-  lambdas[constraintIndex] = previousLambda + deltaLambda;
+  const float nextLambda = previousLambda + deltaLambda;
+  const Vec3 nextPositionA{
+      positionA.x + inverseMassA * deltaLambda * normal.x,
+      positionA.y + inverseMassA * deltaLambda * normal.y,
+      positionA.z + inverseMassA * deltaLambda * normal.z,
+  };
+  const Vec3 nextPositionB{
+      positionB.x - inverseMassB * deltaLambda * normal.x,
+      positionB.y - inverseMassB * deltaLambda * normal.y,
+      positionB.z - inverseMassB * deltaLambda * normal.z,
+  };
+  if (!isfinite(nextLambda) || !isFiniteVec3(nextPositionA) || !isFiniteVec3(nextPositionB)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
 
   // Graph coloring gives every particle at most one writer in this launch.
   // Fixed particles, including inverse-mass negative zero, remain bit-exact.
+  lambdas[constraintIndex] = nextLambda;
   if (inverseMassA > 0.0F) {
-    positions[particleA] = Vec3{
-        positionA.x + inverseMassA * deltaLambda * normal.x,
-        positionA.y + inverseMassA * deltaLambda * normal.y,
-        positionA.z + inverseMassA * deltaLambda * normal.z,
-    };
+    positions[particleA] = nextPositionA;
   }
   if (inverseMassB > 0.0F) {
-    positions[particleB] = Vec3{
-        positionB.x - inverseMassB * deltaLambda * normal.x,
-        positionB.y - inverseMassB * deltaLambda * normal.y,
-        positionB.z - inverseMassB * deltaLambda * normal.z,
-    };
+    positions[particleB] = nextPositionB;
   }
 }
 
 __global__ void updateVelocityKernel(const Vec3* positions, const Vec3* previousPositions,
                                      Vec3* velocities, const float* inverseMasses,
-                                     std::uint32_t particleCount, float inverseDeltaTime) {
+                                     std::uint32_t particleCount, float inverseDeltaTime,
+                                     std::uint32_t* numericalStatus) {
   const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (particleIndex >= particleCount || inverseMasses[particleIndex] == 0.0F) {
+  if (particleIndex >= particleCount || *numericalStatus != 0 ||
+      inverseMasses[particleIndex] == 0.0F) {
     return;
   }
 
   const Vec3 position = positions[particleIndex];
   const Vec3 previousPosition = previousPositions[particleIndex];
-  velocities[particleIndex] = Vec3{
+  const Vec3 nextVelocity{
       (position.x - previousPosition.x) * inverseDeltaTime,
       (position.y - previousPosition.y) * inverseDeltaTime,
       (position.z - previousPosition.z) * inverseDeltaTime,
   };
+  if (!isFiniteVec3(nextVelocity)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  velocities[particleIndex] = nextVelocity;
 }
 
 __global__ void reducePairLayerKernel(const float* input, float* output, std::size_t inputCount) {
@@ -516,12 +552,16 @@ class CudaBackend final : public Backend {
 
   [[nodiscard]] Result dispatchIntegrate(const DispatchDesc& dispatch) noexcept {
     IntegrateKernelArgs arguments;
-    if (!copySingleArgument(dispatch, &arguments) ||
-        !hasLaunchCoverage(dispatch, arguments.particleCount) ||
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float deltaTimeSquared = arguments.deltaTime * arguments.deltaTime;
+    if (!hasLaunchCoverage(dispatch, arguments.particleCount) ||
         !std::isfinite(arguments.deltaTime) || arguments.deltaTime <= 0.0F ||
+        !std::isfinite(deltaTimeSquared) || deltaTimeSquared <= 0.0F ||
         !isFinite(arguments.gravity) ||
         !areDistinct(arguments.positions, arguments.previousPositions, arguments.velocities,
-                     arguments.inverseMasses)) {
+                     arguments.inverseMasses, arguments.numericalStatus)) {
       return Result::kInvalidArgument;
     }
 
@@ -529,6 +569,7 @@ class CudaBackend final : public Backend {
     Vec3* previousPositions = nullptr;
     Vec3* velocities = nullptr;
     const float* inverseMasses = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
     Result result = resolveMutable(arguments.positions, arguments.particleCount, &positions);
     if (result == Result::kSuccess) {
       result =
@@ -540,43 +581,56 @@ class CudaBackend final : public Backend {
     if (result == Result::kSuccess) {
       result = resolveConst(arguments.inverseMasses, arguments.particleCount, &inverseMasses);
     }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
     if (result != Result::kSuccess) {
       return result;
     }
 
-    integrateKernel<<<dispatch.grid.x, dispatch.block.x>>>(positions, previousPositions, velocities,
-                                                           inverseMasses, arguments.particleCount,
-                                                           arguments.deltaTime, arguments.gravity);
+    integrateKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, previousPositions, velocities, inverseMasses, arguments.particleCount,
+        arguments.deltaTime, arguments.gravity, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
   [[nodiscard]] Result dispatchClearLambdas(const DispatchDesc& dispatch) noexcept {
     ClearLambdasKernelArgs arguments;
     if (!copySingleArgument(dispatch, &arguments) ||
-        !hasLaunchCoverage(dispatch, arguments.constraintCount)) {
+        !hasLaunchCoverage(dispatch, arguments.constraintCount) ||
+        !areDistinct(arguments.lambdas, arguments.numericalStatus)) {
       return Result::kInvalidArgument;
     }
 
     float* lambdas = nullptr;
-    const Result result = resolveMutable(arguments.lambdas, arguments.constraintCount, &lambdas);
+    const std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveMutable(arguments.lambdas, arguments.constraintCount, &lambdas);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.numericalStatus, 1, &numericalStatus);
+    }
     if (result != Result::kSuccess) {
       return result;
     }
 
-    clearLambdasKernel<<<dispatch.grid.x, dispatch.block.x>>>(lambdas, arguments.constraintCount);
+    clearLambdasKernel<<<dispatch.grid.x, dispatch.block.x>>>(lambdas, arguments.constraintCount,
+                                                              numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
   [[nodiscard]] Result dispatchSolveDistance(const DispatchDesc& dispatch) noexcept {
     SolveDistanceKernelArgs arguments;
-    if (!copySingleArgument(dispatch, &arguments) ||
-        !hasLaunchCoverage(dispatch, arguments.colorConstraintCount) ||
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float deltaTimeSquared = arguments.deltaTime * arguments.deltaTime;
+    if (!hasLaunchCoverage(dispatch, arguments.colorConstraintCount) ||
         !std::isfinite(arguments.deltaTime) || arguments.deltaTime <= 0.0F ||
+        !std::isfinite(deltaTimeSquared) || deltaTimeSquared <= 0.0F ||
         arguments.orderOffset > arguments.constraintCount ||
         arguments.colorConstraintCount > arguments.constraintCount - arguments.orderOffset ||
         !areDistinct(arguments.positions, arguments.inverseMasses, arguments.particleAIds,
                      arguments.particleBIds, arguments.restLengths, arguments.compliances,
-                     arguments.lambdas, arguments.constraintOrder)) {
+                     arguments.lambdas, arguments.constraintOrder, arguments.numericalStatus)) {
       return Result::kInvalidArgument;
     }
 
@@ -588,6 +642,7 @@ class CudaBackend final : public Backend {
     const float* compliances = nullptr;
     float* lambdas = nullptr;
     const std::uint32_t* constraintOrder = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
 
     Result result = resolveMutable(arguments.positions, arguments.particleCount, &positions);
     if (result == Result::kSuccess) {
@@ -611,6 +666,9 @@ class CudaBackend final : public Backend {
     if (result == Result::kSuccess) {
       result = resolveConst(arguments.constraintOrder, arguments.constraintCount, &constraintOrder);
     }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
     if (result != Result::kSuccess) {
       return result;
     }
@@ -618,7 +676,7 @@ class CudaBackend final : public Backend {
     solveDistanceKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, inverseMasses, particleAIds, particleBIds, restLengths, compliances, lambdas,
         constraintOrder, arguments.particleCount, arguments.constraintCount, arguments.orderOffset,
-        arguments.colorConstraintCount, arguments.deltaTime);
+        arguments.colorConstraintCount, arguments.deltaTime, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
@@ -628,7 +686,7 @@ class CudaBackend final : public Backend {
         !hasLaunchCoverage(dispatch, arguments.particleCount) ||
         !std::isfinite(arguments.inverseDeltaTime) || arguments.inverseDeltaTime <= 0.0F ||
         !areDistinct(arguments.positions, arguments.previousPositions, arguments.velocities,
-                     arguments.inverseMasses)) {
+                     arguments.inverseMasses, arguments.numericalStatus)) {
       return Result::kInvalidArgument;
     }
 
@@ -636,6 +694,7 @@ class CudaBackend final : public Backend {
     const Vec3* previousPositions = nullptr;
     Vec3* velocities = nullptr;
     const float* inverseMasses = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
     Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
     if (result == Result::kSuccess) {
       result =
@@ -647,13 +706,16 @@ class CudaBackend final : public Backend {
     if (result == Result::kSuccess) {
       result = resolveConst(arguments.inverseMasses, arguments.particleCount, &inverseMasses);
     }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
     if (result != Result::kSuccess) {
       return result;
     }
 
     updateVelocityKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, previousPositions, velocities, inverseMasses, arguments.particleCount,
-        arguments.inverseDeltaTime);
+        arguments.inverseDeltaTime, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
