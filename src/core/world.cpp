@@ -17,9 +17,16 @@ namespace {
 
 bool isValidWorldConfig(const WorldConfig& config) noexcept {
   const float fixedTimeStepSquared = config.fixedTimeStep * config.fixedTimeStep;
+  const float particleDiameter = config.particleRadius + config.particleRadius;
+  const float inverseCellWidth = config.particleRadius > 0.0F ? 1.0F / particleDiameter : 0.0F;
+  const bool collisionConfigValid = std::isfinite(config.particleRadius) &&
+                                    config.particleRadius >= 0.0F &&
+                                    (config.particleRadius == 0.0F ||
+                                     (std::isfinite(particleDiameter) && particleDiameter > 0.0F &&
+                                      std::isfinite(inverseCellWidth) && inverseCellWidth > 0.0F));
   return std::isfinite(config.fixedTimeStep) && config.fixedTimeStep > 0.0F &&
          std::isfinite(fixedTimeStepSquared) && fixedTimeStepSquared > 0.0F &&
-         config.solverIterations > 0 && isFinite(config.gravity) &&
+         config.solverIterations > 0 && isFinite(config.gravity) && collisionConfigValid &&
          config.initialParticleCapacity <=
              static_cast<std::size_t>(std::numeric_limits<ParticleId>::max());
 }
@@ -34,6 +41,15 @@ World::World(WorldConfig config) : config_(config) {
     particles_.previousPositions_.reserve(config_.initialParticleCapacity);
     particles_.velocities_.reserve(config_.initialParticleCapacity);
     particles_.invMasses_.reserve(config_.initialParticleCapacity);
+    if (config_.particleRadius > 0.0F) {
+      collisionPositionScratch_.reserve(config_.initialParticleCapacity);
+      collisionSpatialHashEntries_.reserve(config_.initialParticleCapacity);
+    }
+  }
+
+  if (config_.particleRadius > 0.0F) {
+    const float cellWidth = config_.particleRadius + config_.particleRadius;
+    collisionInverseCellWidth_ = 1.0F / cellWidth;
   }
 }
 
@@ -56,9 +72,40 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
     }
   }
 
+  const std::size_t newSize = particles_.size() + count;
+  if (config_.particleRadius > 0.0F) {
+    collisionPositionScratch_.reserve(newSize);
+    collisionSpatialHashEntries_.reserve(newSize);
+  }
+
   const auto firstParticleId = static_cast<ParticleId>(particles_.size());
   particles_.appendValidated(particles, count);
+  if (config_.particleRadius > 0.0F) {
+    collisionPositionScratch_.resize(newSize);
+    collisionSpatialHashEntries_.resize(newSize);
+  }
   *outFirstParticleId = firstParticleId;
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::setColliderProxies(const ColliderProxy* proxies, std::size_t count) {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+  if ((proxies == nullptr && count != 0) || (count != 0 && config_.particleRadius == 0.0F)) {
+    return WorldResult::kInvalidArgument;
+  }
+
+  std::vector<ColliderProxy> canonical;
+  canonical.reserve(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    ColliderProxy proxy{};
+    if (!canonicalizeColliderProxy(proxies[index], &proxy)) {
+      return WorldResult::kInvalidArgument;
+    }
+    canonical.push_back(proxy);
+  }
+  colliderProxies_.swap(canonical);
   return WorldResult::kSuccess;
 }
 
@@ -136,6 +183,10 @@ WorldResult World::runFixedSubstepCpu() noexcept {
 
   for (std::uint32_t iteration = 0; iteration < config_.solverIterations; ++iteration) {
     result = solveDistanceConstraintsCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
+    result = solveCollisionsCpu();
     if (result != WorldResult::kSuccess) {
       return result;
     }

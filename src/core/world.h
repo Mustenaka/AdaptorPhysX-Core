@@ -2,7 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
+#include "core/collision/collider_proxy.h"
+#include "core/collision/spatial_hash.h"
 #include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
 #include "core/math_types.h"
@@ -15,6 +18,8 @@ struct WorldConfig final {
   std::uint32_t solverIterations = 8;
   Vec3 gravity{0.0F, -9.81F, 0.0F};
   std::size_t initialParticleCapacity = 0;
+  // A zero radius disables all Phase 0 collision work.
+  float particleRadius = 0.0F;
 };
 
 enum class WorldResult : std::uint8_t {
@@ -44,6 +49,12 @@ class World final {
   [[nodiscard]] const DistanceConstraintSchedule& distanceConstraintSchedule() const noexcept {
     return distanceConstraintSchedule_;
   }
+  [[nodiscard]] const std::vector<ColliderProxy>& colliderProxies() const noexcept {
+    return colliderProxies_;
+  }
+  [[nodiscard]] float collisionInverseCellWidth() const noexcept {
+    return collisionInverseCellWidth_;
+  }
   [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
     return completedSubstepCount_;
@@ -61,6 +72,10 @@ class World final {
   [[nodiscard]] WorldResult addDistanceConstraints(const DistanceConstraintDesc* constraints,
                                                    std::size_t count,
                                                    DistanceConstraintId* outFirstConstraintId);
+
+  // Replaces the complete proxy table after validating the complete input
+  // batch. Proxy IDs are the stable indices in caller order.
+  [[nodiscard]] WorldResult setColliderProxies(const ColliderProxy* proxies, std::size_t count);
 
   // Starts a substep. XPBD lambda remains persistent across calls to the
   // iteration method below, but must be reset once before the first iteration.
@@ -82,6 +97,7 @@ class World final {
   [[nodiscard]] WorldResult poisonNumerically() noexcept;
   [[nodiscard]] WorldResult integrateParticlesCpu() noexcept;
   [[nodiscard]] WorldResult solveDistanceConstraintCpu(DistanceConstraintId constraintId) noexcept;
+  [[nodiscard]] WorldResult solveCollisionsCpu() noexcept;
   [[nodiscard]] WorldResult updateVelocitiesCpu() noexcept;
   [[nodiscard]] WorldResult runFixedSubstepCpu() noexcept;
 
@@ -89,6 +105,10 @@ class World final {
   ParticleSoA particles_;
   DistanceConstraintSet distanceConstraints_;
   DistanceConstraintSchedule distanceConstraintSchedule_;
+  std::vector<ColliderProxy> colliderProxies_;
+  std::vector<Vec3> collisionPositionScratch_;
+  std::vector<SpatialHashEntry> collisionSpatialHashEntries_;
+  float collisionInverseCellWidth_ = 0.0F;
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   bool numericallyValid_ = true;

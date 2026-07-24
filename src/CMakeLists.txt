@@ -1,6 +1,11 @@
 add_library(
   apx_core STATIC
   core/bootstrap.cpp
+  core/collision/collider_proxy.cpp
+  core/collision/collider_proxy.h
+  core/collision/collision_solver.cpp
+  core/collision/spatial_hash.cpp
+  core/collision/spatial_hash.h
   core/constraints/constraint_graph.cpp
   core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp

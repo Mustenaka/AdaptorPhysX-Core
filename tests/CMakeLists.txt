@@ -69,9 +69,20 @@ apx_add_gtest(apx_fixed_step_coloring_tests unit/fixed_step_coloring_test.cpp)
 target_include_directories(apx_fixed_step_coloring_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_coloring_tests PRIVATE apx_core)
 
+apx_add_gtest(apx_collision_tests unit/collision_test.cpp)
+target_include_directories(apx_collision_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_collision_tests PRIVATE apx_core)
+
 apx_add_labeled_gtest(
   apx_fixed_step_determinism_tests
   determinism
   determinism/fixed_step_determinism_test.cpp)
 target_include_directories(apx_fixed_step_determinism_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_determinism_tests PRIVATE apx_core)
+
+apx_add_labeled_gtest(
+  apx_collision_determinism_tests
+  determinism
+  determinism/collision_determinism_test.cpp)
+target_include_directories(apx_collision_determinism_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_collision_determinism_tests PRIVATE apx_core)
