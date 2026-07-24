@@ -84,6 +84,11 @@ enum class ReduceOperation : std::uint8_t {
 };
 
 struct ReduceDesc final {
+  // Reduction reads elementCount contiguous float values starting at byte zero
+  // and writes one float at byte zero of output. The deterministic sum uses
+  // adjacent pairs at every tree level. A missing right value is +0.0F.
+  // elementCount == 0 writes +0.0F; elementCount == 1 is an exact bit copy.
+  // Input and output buffers must not alias.
   ReduceOperation operation = ReduceOperation::kSumFloat32;
   Buffer input{};
   std::size_t elementCount = 0;
@@ -97,9 +102,14 @@ struct BackendStats final {
 };
 
 // Phase 0 uses one FIFO stream per backend. Commands submitted to the default
-// stream execute in submission order. download(), mapForInterop(), and sync()
-// are host-visible synchronization points. Future backends may expose more
-// streams without changing the default-stream ordering contract.
+// stream execute in submission order. upload() owns/copies its host source
+// before returning. dispatch() owns/copies all KernelArg descriptions and
+// values before returning when it accepts work. dispatch() and reduce() may
+// execute asynchronously. free() and unmap() wait for submitted work that
+// references the buffer. download(), successful mapForInterop(), and sync() are
+// host-visible synchronization points. Backend destruction synchronizes and
+// safely releases all owned resources. Future backends may expose more streams
+// without changing the default-stream ordering contract.
 class Backend {
  public:
   virtual ~Backend() = default;

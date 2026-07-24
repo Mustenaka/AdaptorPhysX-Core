@@ -121,7 +121,7 @@ TEST(BackendBuffer, MapsOnlyInteropBuffersAndTracksMapState) {
   EXPECT_EQ(backend->free(&interop), Result::kSuccess);
 }
 
-TEST(BackendBuffer, DispatchAndReductionAreExplicitlyUnsupportedByStub) {
+TEST(BackendBuffer, DispatchIsUnsupportedAndReductionIsAvailable) {
   auto backend = createCpuBackend();
   DispatchDesc dispatch;
   EXPECT_EQ(backend->dispatch(dispatch), Result::kUnsupported);
@@ -134,7 +134,12 @@ TEST(BackendBuffer, DispatchAndReductionAreExplicitlyUnsupportedByStub) {
   reduce.input = input;
   reduce.output = output;
   reduce.elementCount = 1;
-  EXPECT_EQ(backend->reduce(reduce), Result::kUnsupported);
+  const float value = 7.0F;
+  float result = 0.0F;
+  ASSERT_EQ(backend->upload(input, 0, &value, sizeof(value)), Result::kSuccess);
+  EXPECT_EQ(backend->reduce(reduce), Result::kSuccess);
+  EXPECT_EQ(backend->download(output, 0, &result, sizeof(result)), Result::kSuccess);
+  EXPECT_EQ(result, value);
 
   EXPECT_EQ(backend->free(&input), Result::kSuccess);
   EXPECT_EQ(backend->free(&output), Result::kSuccess);

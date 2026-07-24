@@ -5,6 +5,7 @@
 #include <limits>
 #include <new>
 #include <utility>
+#include <vector>
 
 namespace apx::compute {
 
@@ -27,7 +28,8 @@ BackendStats CpuBackend::stats() const noexcept {
 }
 
 Result CpuBackend::allocate(std::size_t sizeBytes, BufferUsage usage, Buffer* outBuffer) noexcept {
-  if (outBuffer == nullptr || static_cast<bool>(*outBuffer) || sizeBytes == 0 || nextId_ == 0) {
+  if (outBuffer == nullptr || static_cast<bool>(*outBuffer) || sizeBytes == 0 || nextId_ == 0 ||
+      sizeBytes > std::numeric_limits<std::size_t>::max() - allocatedBytes_) {
     return Result::kInvalidArgument;
   }
 
@@ -164,10 +166,65 @@ Result CpuBackend::reduce(const ReduceDesc& reduce) noexcept {
   if (!isDefaultStream(reduce.stream)) {
     return Result::kInvalidArgument;
   }
-  if (find(reduce.input) == nullptr || find(reduce.output) == nullptr) {
+  if (reduce.operation != ReduceOperation::kSumFloat32) {
+    return Result::kUnsupported;
+  }
+
+  const Allocation* input = find(reduce.input);
+  Allocation* output = find(reduce.output);
+  if (input == nullptr || output == nullptr) {
     return Result::kInvalidHandle;
   }
-  return Result::kUnsupported;
+  if (reduce.input.id == reduce.output.id) {
+    return Result::kInvalidArgument;
+  }
+  if (input->mapped || output->mapped) {
+    return Result::kAlreadyMapped;
+  }
+  if (reduce.elementCount > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
+    return Result::kOutOfBounds;
+  }
+
+  const std::size_t inputBytes = reduce.elementCount * sizeof(float);
+  if (inputBytes > input->bytes.size() || output->bytes.size() < sizeof(float)) {
+    return Result::kOutOfBounds;
+  }
+
+  if (reduce.elementCount == 0) {
+    const float zero = 0.0F;
+    std::memcpy(output->bytes.data(), &zero, sizeof(zero));
+    return Result::kSuccess;
+  }
+  if (reduce.elementCount == 1) {
+    std::memcpy(output->bytes.data(), input->bytes.data(), sizeof(float));
+    return Result::kSuccess;
+  }
+
+  try {
+    std::vector<float> current(reduce.elementCount);
+    std::memcpy(current.data(), input->bytes.data(), inputBytes);
+    std::vector<float> next(reduce.elementCount / 2 + reduce.elementCount % 2);
+
+    while (current.size() > 1) {
+      const std::size_t nextCount = current.size() / 2 + current.size() % 2;
+      for (std::size_t outputIndex = 0; outputIndex < nextCount; ++outputIndex) {
+        const std::size_t inputIndex = outputIndex * 2;
+        const float left = current[inputIndex];
+        const float right = inputIndex + 1 < current.size() ? current[inputIndex + 1] : 0.0F;
+        next[outputIndex] = left + right;
+      }
+      current.swap(next);
+      current.resize(nextCount);
+      next.resize(current.size() / 2 + current.size() % 2);
+    }
+
+    std::memcpy(output->bytes.data(), current.data(), sizeof(float));
+    return Result::kSuccess;
+  } catch (const std::bad_alloc&) {
+    return Result::kOutOfMemory;
+  } catch (...) {
+    return Result::kBackendError;
+  }
 }
 
 Result CpuBackend::sync(Stream stream) noexcept {
