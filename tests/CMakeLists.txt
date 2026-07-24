@@ -4,3 +4,7 @@ target_link_libraries(apx_scaffold_tests PRIVATE apx_core apx_backend_cpu)
 apx_add_gtest(apx_particle_world_tests unit/particle_world_test.cpp)
 target_include_directories(apx_particle_world_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_particle_world_tests PRIVATE apx_core)
+
+apx_add_gtest(apx_backend_buffer_tests unit/backend_buffer_test.cpp)
+target_include_directories(apx_backend_buffer_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_backend_buffer_tests PRIVATE apx_backend_cpu)
