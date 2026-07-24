@@ -1,6 +1,7 @@
 #include "core/world.h"
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 
@@ -15,7 +16,9 @@ namespace {
 }  // namespace
 
 bool isValidWorldConfig(const WorldConfig& config) noexcept {
+  const float fixedTimeStepSquared = config.fixedTimeStep * config.fixedTimeStep;
   return std::isfinite(config.fixedTimeStep) && config.fixedTimeStep > 0.0F &&
+         std::isfinite(fixedTimeStepSquared) && fixedTimeStepSquared > 0.0F &&
          config.solverIterations > 0 && isFinite(config.gravity) &&
          config.initialParticleCapacity <=
              static_cast<std::size_t>(std::numeric_limits<ParticleId>::max());
@@ -36,6 +39,9 @@ World::World(WorldConfig config) : config_(config) {
 
 WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count,
                                 ParticleId* outFirstParticleId) {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
   if (outFirstParticleId == nullptr || (particles == nullptr && count != 0)) {
     return WorldResult::kInvalidArgument;
   }
@@ -53,6 +59,152 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
   const auto firstParticleId = static_cast<ParticleId>(particles_.size());
   particles_.appendValidated(particles, count);
   *outFirstParticleId = firstParticleId;
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::poisonNumerically() noexcept {
+  numericallyValid_ = false;
+  return WorldResult::kNumericalFailure;
+}
+
+WorldResult World::integrateParticlesCpu() noexcept {
+  const float deltaTime = config_.fixedTimeStep;
+  for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex) {
+    if (particles_.invMasses_[particleIndex] == 0.0F) {
+      continue;
+    }
+
+    const Vec3 previousPosition = particles_.positions_[particleIndex];
+    const Vec3 previousVelocity = particles_.velocities_[particleIndex];
+    const Vec3 nextVelocity{
+        previousVelocity.x + config_.gravity.x * deltaTime,
+        previousVelocity.y + config_.gravity.y * deltaTime,
+        previousVelocity.z + config_.gravity.z * deltaTime,
+    };
+    const Vec3 nextPosition{
+        previousPosition.x + nextVelocity.x * deltaTime,
+        previousPosition.y + nextVelocity.y * deltaTime,
+        previousPosition.z + nextVelocity.z * deltaTime,
+    };
+    if (!isFinite(nextVelocity) || !isFinite(nextPosition)) {
+      return poisonNumerically();
+    }
+
+    particles_.previousPositions_[particleIndex] = previousPosition;
+    particles_.velocities_[particleIndex] = nextVelocity;
+    particles_.positions_[particleIndex] = nextPosition;
+  }
+
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::updateVelocitiesCpu() noexcept {
+  const float inverseDeltaTime = 1.0F / config_.fixedTimeStep;
+  if (!std::isfinite(inverseDeltaTime)) {
+    return poisonNumerically();
+  }
+
+  for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex) {
+    if (particles_.invMasses_[particleIndex] == 0.0F) {
+      continue;
+    }
+
+    const Vec3& position = particles_.positions_[particleIndex];
+    const Vec3& previousPosition = particles_.previousPositions_[particleIndex];
+    const Vec3 nextVelocity{
+        (position.x - previousPosition.x) * inverseDeltaTime,
+        (position.y - previousPosition.y) * inverseDeltaTime,
+        (position.z - previousPosition.z) * inverseDeltaTime,
+    };
+    if (!isFinite(nextVelocity)) {
+      return poisonNumerically();
+    }
+
+    particles_.velocities_[particleIndex] = nextVelocity;
+  }
+
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::runFixedSubstepCpu() noexcept {
+  beginDistanceConstraintSubstep();
+
+  WorldResult result = integrateParticlesCpu();
+  if (result != WorldResult::kSuccess) {
+    return result;
+  }
+
+  for (std::uint32_t iteration = 0; iteration < config_.solverIterations; ++iteration) {
+    result = solveDistanceConstraintsCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
+  }
+
+  return updateVelocitiesCpu();
+}
+
+WorldResult World::step(float frameDeltaTime, std::uint32_t* outCompletedSubsteps) noexcept {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+  if (!std::isfinite(frameDeltaTime) || frameDeltaTime < 0.0F) {
+    return WorldResult::kInvalidArgument;
+  }
+  if (frameDeltaTime == 0.0F) {
+    if (outCompletedSubsteps != nullptr) {
+      *outCompletedSubsteps = 0;
+    }
+    return WorldResult::kSuccess;
+  }
+
+  const float pendingTime = accumulatedTime_ + frameDeltaTime;
+  if (!std::isfinite(pendingTime)) {
+    return poisonNumerically();
+  }
+
+  const float substepQuotient = pendingTime / config_.fixedTimeStep;
+  constexpr float kUint32ExclusiveUpperBound = 4294967296.0F;
+  if (!std::isfinite(substepQuotient) || substepQuotient >= kUint32ExclusiveUpperBound) {
+    return WorldResult::kCapacityExceeded;
+  }
+
+  std::uint32_t substepCount = static_cast<std::uint32_t>(substepQuotient);
+  float remainder = pendingTime - static_cast<float>(substepCount) * config_.fixedTimeStep;
+
+  while (remainder < 0.0F && substepCount > 0) {
+    --substepCount;
+    remainder += config_.fixedTimeStep;
+  }
+  while (remainder >= config_.fixedTimeStep) {
+    if (substepCount == std::numeric_limits<std::uint32_t>::max()) {
+      return WorldResult::kCapacityExceeded;
+    }
+    ++substepCount;
+    remainder -= config_.fixedTimeStep;
+  }
+  if (!std::isfinite(remainder) || remainder < 0.0F) {
+    return poisonNumerically();
+  }
+  if (remainder == 0.0F) {
+    remainder = 0.0F;
+  }
+  if (substepCount > std::numeric_limits<std::uint64_t>::max() - completedSubstepCount_) {
+    return WorldResult::kCapacityExceeded;
+  }
+
+  for (std::uint32_t substep = 0; substep < substepCount; ++substep) {
+    const WorldResult result = runFixedSubstepCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
+  }
+
+  accumulatedTime_ = remainder;
+  completedSubstepCount_ += substepCount;
+  if (outCompletedSubsteps != nullptr) {
+    *outCompletedSubsteps = substepCount;
+  }
   return WorldResult::kSuccess;
 }
 

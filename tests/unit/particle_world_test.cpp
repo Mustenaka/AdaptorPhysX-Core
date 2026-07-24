@@ -93,6 +93,14 @@ TEST(WorldLifecycle, RejectsInvalidConfiguration) {
   EXPECT_THROW(static_cast<void>(World(config)), std::invalid_argument);
 
   config = WorldConfig{};
+  config.fixedTimeStep = std::numeric_limits<float>::denorm_min();
+  EXPECT_THROW(static_cast<void>(World(config)), std::invalid_argument);
+
+  config = WorldConfig{};
+  config.fixedTimeStep = std::numeric_limits<float>::infinity();
+  EXPECT_THROW(static_cast<void>(World(config)), std::invalid_argument);
+
+  config = WorldConfig{};
   config.gravity.x = std::numeric_limits<float>::infinity();
   EXPECT_THROW(static_cast<void>(World(config)), std::invalid_argument);
 }
