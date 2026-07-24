@@ -26,7 +26,10 @@ if(APX_CUDA_ENABLED)
   add_library(
     apx_backend_cuda STATIC
     compute/cuda/cuda_backend.cu
-    compute/cuda/cuda_backend.h)
+    compute/cuda/cuda_backend.h
+    compute/cuda/cuda_distance_pipeline.cu
+    compute/cuda/cuda_distance_pipeline.h
+    compute/distance_kernel_args.h)
   target_include_directories(apx_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(apx_backend_cuda PUBLIC apx_core)
   set_target_properties(

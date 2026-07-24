@@ -190,7 +190,7 @@ TEST(ReductionCudaBackend, RejectsInvalidOwnersAliasesBoundsStreamsAndInteropMap
   MappedBuffer mapped;
   EXPECT_EQ(backend->mapForInterop(interop, &mapped), Result::kUnsupported);
   EXPECT_EQ(backend->unmap(interop), Result::kUnsupported);
-  EXPECT_EQ(backend->dispatch(DispatchDesc{}), Result::kUnsupported);
+  EXPECT_EQ(backend->dispatch(DispatchDesc{}), Result::kInvalidArgument);
   EXPECT_EQ(backend->sync(Stream{1}), Result::kInvalidArgument);
 
   EXPECT_EQ(backend->free(&input), Result::kSuccess);
