@@ -69,6 +69,10 @@ WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constrai
 void World::beginDistanceConstraintSubstep() noexcept { distanceConstraints_.resetLambdas(); }
 
 WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
+  if (!isNumericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+
   const float deltaTimeSquared = deltaTime * deltaTime;
   if (!std::isfinite(deltaTime) || deltaTime <= 0.0F || !std::isfinite(deltaTimeSquared) ||
       deltaTimeSquared <= 0.0F) {
@@ -85,6 +89,7 @@ WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
                      positionA.z - positionB.z};
     const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
     if (!std::isfinite(distanceSquared)) {
+      isNumericallyValid_ = false;
       return WorldResult::kNumericalFailure;
     }
 
@@ -101,6 +106,7 @@ WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
     const float alphaTilde = distanceConstraints_.compliances_[index] / deltaTimeSquared;
     const float denominator = inverseMassA + inverseMassB + alphaTilde;
     if (!std::isfinite(alphaTilde) || !std::isfinite(denominator)) {
+      isNumericallyValid_ = false;
       return WorldResult::kNumericalFailure;
     }
 
@@ -127,12 +133,17 @@ WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
     };
 
     if (!std::isfinite(nextLambda) || !isFinite(nextPositionA) || !isFinite(nextPositionB)) {
+      isNumericallyValid_ = false;
       return WorldResult::kNumericalFailure;
     }
 
     distanceConstraints_.lambdas_[index] = nextLambda;
-    positionA = nextPositionA;
-    positionB = nextPositionB;
+    if (inverseMassA != 0.0F) {
+      positionA = nextPositionA;
+    }
+    if (inverseMassB != 0.0F) {
+      positionB = nextPositionB;
+    }
   }
 
   return WorldResult::kSuccess;

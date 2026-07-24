@@ -3,6 +3,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -22,6 +24,13 @@ void addSingleConstraint(World& world, const DistanceConstraintDesc& constraint)
   ASSERT_EQ(world.addDistanceConstraints(&constraint, 1, &firstConstraintId),
             WorldResult::kSuccess);
   ASSERT_EQ(firstConstraintId, 0U);
+}
+
+std::uint32_t floatBits(float value) {
+  std::uint32_t bits = 0;
+  static_assert(sizeof(bits) == sizeof(value));
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
 }
 
 TEST(DistanceConstraintStorage, AppendsValidatedBatchesInStableOrder) {
@@ -131,6 +140,25 @@ TEST(DistanceConstraintSolver, PreservesFixedParticleExactly) {
   EXPECT_FLOAT_EQ(world.particles().positions()[1].x, 1.0F);
 }
 
+TEST(DistanceConstraintSolver, NeverWritesFixedParticleBitPatterns) {
+  World world;
+  const std::array<ParticleDesc, 2> particles{{
+      {Vec3{-0.0F, -0.0F, -0.0F}, Vec3{}, 0.0F},
+      {Vec3{2.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+  }};
+  addParticleBatch(world, particles.data(), particles.size());
+  addSingleConstraint(world, DistanceConstraintDesc{0, 1, 1.0F, 0.0F});
+
+  const Vec3 before = world.particles().positions()[0];
+  world.beginDistanceConstraintSubstep();
+  ASSERT_EQ(world.solveDistanceConstraintsCpu(1.0F), WorldResult::kSuccess);
+  const Vec3 after = world.particles().positions()[0];
+
+  EXPECT_EQ(floatBits(after.x), floatBits(before.x));
+  EXPECT_EQ(floatBits(after.y), floatBits(before.y));
+  EXPECT_EQ(floatBits(after.z), floatBits(before.z));
+}
+
 TEST(DistanceConstraintSolver, AppliesComplianceOverPersistentSubstepLambda) {
   World world;
   const std::array<ParticleDesc, 2> particles{{
@@ -206,6 +234,44 @@ TEST(DistanceConstraintSolver, RejectsInvalidTimeStepWithoutMutation) {
   EXPECT_FLOAT_EQ(world.particles().positions()[0].x, 0.0F);
   EXPECT_FLOAT_EQ(world.particles().positions()[1].x, 2.0F);
   EXPECT_FLOAT_EQ(world.distanceConstraints().lambdas()[0], 0.0F);
+}
+
+TEST(DistanceConstraintSolver, NumericalFailurePoisonsWorldAndPreventsFurtherSolves) {
+  World world;
+  const float maximum = std::numeric_limits<float>::max();
+  const std::array<ParticleDesc, 4> particles{{
+      {Vec3{0.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+      {Vec3{2.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+      {Vec3{maximum, 0.0F, 0.0F}, Vec3{}, 1.0F},
+      {Vec3{-maximum, 0.0F, 0.0F}, Vec3{}, 1.0F},
+  }};
+  addParticleBatch(world, particles.data(), particles.size());
+  const std::array<DistanceConstraintDesc, 2> constraints{{
+      {0, 1, 1.0F, 0.0F},
+      {2, 3, 1.0F, 0.0F},
+  }};
+  DistanceConstraintId firstConstraintId = 99;
+  ASSERT_EQ(
+      world.addDistanceConstraints(constraints.data(), constraints.size(), &firstConstraintId),
+      WorldResult::kSuccess);
+
+  world.beginDistanceConstraintSubstep();
+  EXPECT_EQ(world.solveDistanceConstraintsCpu(1.0F), WorldResult::kNumericalFailure);
+  EXPECT_FALSE(world.isNumericallyValid());
+  EXPECT_FLOAT_EQ(world.particles().positions()[0].x, 0.5F);
+  EXPECT_FLOAT_EQ(world.particles().positions()[1].x, 1.5F);
+
+  const std::vector<Vec3> positionsAfterFailure = world.particles().positions();
+  EXPECT_EQ(world.solveDistanceConstraintsCpu(1.0F), WorldResult::kNumericalFailure);
+  ASSERT_EQ(world.particles().positions().size(), positionsAfterFailure.size());
+  for (std::size_t index = 0; index < positionsAfterFailure.size(); ++index) {
+    EXPECT_EQ(floatBits(world.particles().positions()[index].x),
+              floatBits(positionsAfterFailure[index].x));
+    EXPECT_EQ(floatBits(world.particles().positions()[index].y),
+              floatBits(positionsAfterFailure[index].y));
+    EXPECT_EQ(floatBits(world.particles().positions()[index].z),
+              floatBits(positionsAfterFailure[index].z));
+  }
 }
 
 TEST(DistanceConstraintLegacySanity, HomogeneousUnitMassMatchesLegacyJobOutcome) {
