@@ -40,6 +40,7 @@ class World final {
   [[nodiscard]] const DistanceConstraintSet& distanceConstraints() const noexcept {
     return distanceConstraints_;
   }
+  [[nodiscard]] bool isNumericallyValid() const noexcept { return isNumericallyValid_; }
 
   // Appends a validated batch in caller order and returns its first stable ID.
   // A zero-length batch is a valid no-op and may use a null particles pointer.
@@ -57,12 +58,16 @@ class World final {
   void beginDistanceConstraintSubstep() noexcept;
 
   // Runs exactly one stable insertion-order CPU reference solver iteration.
+  // A numerical failure poisons the World: earlier constraints in that
+  // iteration may already have been applied, every later solve returns
+  // kNumericalFailure, and recovery requires destroying and recreating it.
   [[nodiscard]] WorldResult solveDistanceConstraintsCpu(float deltaTime) noexcept;
 
  private:
   WorldConfig config_;
   ParticleSoA particles_;
   DistanceConstraintSet distanceConstraints_;
+  bool isNumericallyValid_ = true;
 };
 
 }  // namespace apx
