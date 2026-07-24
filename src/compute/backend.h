@@ -97,9 +97,17 @@ struct BackendStats final {
 };
 
 // Phase 0 uses one FIFO stream per backend. Commands submitted to the default
-// stream execute in submission order. download(), mapForInterop(), and sync()
-// are host-visible synchronization points. Future backends may expose more
-// streams without changing the default-stream ordering contract.
+// stream execute in submission order. upload() copies its host source and
+// dispatch() copies KernelArg descriptors and pointed-to argument bytes before
+// returning, so callers may release those host objects immediately.
+//
+// dispatch() and reduce() may remain asynchronous. Buffers referenced by
+// submitted work remain valid until completion; free() and unmap() perform any
+// synchronization required before releasing that resource. download(),
+// mapForInterop(), and sync() are host-visible synchronization points, and a
+// backend destructor safely completes outstanding work before releasing its
+// resources. Future backends may expose more streams without changing these
+// default-stream ordering and lifetime guarantees.
 class Backend {
  public:
   virtual ~Backend() = default;

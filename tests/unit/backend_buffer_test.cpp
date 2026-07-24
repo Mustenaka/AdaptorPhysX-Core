@@ -13,6 +13,8 @@ namespace {
 TEST(BackendBuffer, AllocateUploadDownloadAndFreeRoundTrip) {
   auto backend = createCpuBackend();
   ASSERT_NE(backend, nullptr);
+  EXPECT_EQ(backend->defaultStream(), Stream{});
+  EXPECT_EQ(backend->sync(), Result::kSuccess);
 
   Buffer buffer;
   ASSERT_EQ(backend->allocate(16, BufferUsage::kStorage, &buffer), Result::kSuccess);
