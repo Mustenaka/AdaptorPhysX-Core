@@ -250,6 +250,7 @@ WorldResult World::step(float frameDeltaTime, std::uint32_t* outCompletedSubstep
   if (!std::isfinite(remainder) || remainder < 0.0F) {
     return poisonNumerically();
   }
+  // Do not remove: -0.0F/+0.0F have distinct bits and would change deterministic state hashes.
   if (remainder == 0.0F) {
     remainder = 0.0F;
   }

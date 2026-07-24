@@ -1,9 +1,27 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "benchmark": "phase0_dl5_pure_distance_100k",
   "captured_date": "2026-07-24",
-  "native_core_commit": "4ac739dc0268602ddbf26c1bba282f26dfdc68f0",
-  "benchmark_harness_commit": "833ab03760805ba3f6f07ca354cd42c0e12fa091",
+  "tested_revisions": [
+    {
+      "native_core_commit": "4ac739dc0268602ddbf26c1bba282f26dfdc68f0",
+      "benchmark_harness_commit": "833ab03760805ba3f6f07ca354cd42c0e12fa091",
+      "windows": [
+        "p0-9-baseline"
+      ]
+    },
+    {
+      "native_integration_commit": "1870e4cc3cb8bc3df4aa7fce07298a2ce7e9a0de",
+      "windows": [
+        "p0-9-final-gate-rerun",
+        "p0-10-k5-1",
+        "p0-10-k5-2",
+        "p0-10-k5-3",
+        "p0-10-k5-4",
+        "p0-10-k5-5"
+      ]
+    }
+  ],
   "hardware": {
     "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
     "gpu_memory_mib": 8188,
@@ -34,8 +52,8 @@
     "solver_iterations": 8,
     "collision": false,
     "gpu_resident": true,
-    "warmup_frames": 120,
-    "sample_frames": 600
+    "warmup_frames_per_window": 120,
+    "sample_frames_per_window": 600
   },
   "methodology": {
     "clock": "std::chrono::steady_clock",
@@ -52,16 +70,90 @@
       "pipeline initialization",
       "full particle and constraint readback"
     ],
-    "percentile": "nearest-rank p95 over sorted per-frame samples"
+    "percentile": "nearest-rank p95 over sorted per-frame samples",
+    "window_count": 7,
+    "process_isolation": "one benchmark process per window",
+    "selection": "maximum per-window median; p95 is paired with the selected window",
+    "gate_authority": "ROADMAP DL-5 absolute thresholds only; baseline percentages are informational"
+  },
+  "observations": [
+    {
+      "id": "p0-9-baseline",
+      "source": "P0-9 stored baseline capture",
+      "median_ms": 0.6701,
+      "p95_ms": 1.5376,
+      "median_fps": 1492.4259,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-9-final-gate-rerun",
+      "source": "P0-9 final merged-gate rerun",
+      "median_ms": 0.9538,
+      "p95_ms": 1.8102,
+      "median_fps": 1048.4378,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-10-k5-1",
+      "source": "P0-10 consecutive independent-process capture",
+      "median_ms": 0.6475,
+      "p95_ms": 1.3293,
+      "median_fps": 1544.5208,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-10-k5-2",
+      "source": "P0-10 consecutive independent-process capture",
+      "median_ms": 0.6354,
+      "p95_ms": 1.3871,
+      "median_fps": 1573.8118,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-10-k5-3",
+      "source": "P0-10 consecutive independent-process capture",
+      "median_ms": 0.6224,
+      "p95_ms": 1.3641,
+      "median_fps": 1606.6838,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-10-k5-4",
+      "source": "P0-10 consecutive independent-process capture",
+      "median_ms": 0.6458,
+      "p95_ms": 1.3806,
+      "median_fps": 1548.467,
+      "gate_pass": true
+    },
+    {
+      "id": "p0-10-k5-5",
+      "source": "P0-10 consecutive independent-process capture",
+      "median_ms": 0.6175,
+      "p95_ms": 1.3117,
+      "median_fps": 1619.4332,
+      "gate_pass": true
+    }
+  ],
+  "variability": {
+    "all_windows_median_min_ms": 0.6175,
+    "all_windows_median_max_ms": 0.9538,
+    "all_windows_median_peak_to_peak_percent_of_min": 54.4615,
+    "consecutive_k5_median_peak_to_peak_percent_of_min": 4.8583,
+    "stored_baseline_to_final_rerun_percent": 42.337,
+    "note": "Laptop thermal, boost, power, and concurrent system load can dominate percentage deltas."
   },
   "result": {
-    "median_ms": 0.6701,
-    "p95_ms": 1.5376,
-    "median_fps": 1492.4259
+    "selection": "maximum per-window median",
+    "selected_window": "p0-9-final-gate-rerun",
+    "median_ms": 0.9538,
+    "p95_ms": 1.8102,
+    "median_fps": 1048.4378
   },
   "gate": {
+    "authority": "ROADMAP DL-5 absolute thresholds",
     "median_max_ms_inclusive": 8.0,
     "p95_max_ms_exclusive": 16.667,
+    "baseline_percentage_hard_fail": false,
     "passed": true
   }
 }

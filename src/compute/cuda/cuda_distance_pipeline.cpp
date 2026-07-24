@@ -193,6 +193,7 @@ class CudaDistancePipeline::Impl final {
     if (substepCount > std::numeric_limits<std::uint64_t>::max() - completedSubstepCount_) {
       return Result::kOutOfBounds;
     }
+    // Do not remove: -0.0F/+0.0F have distinct bits and would change deterministic state hashes.
     if (remainder == 0.0F) {
       remainder = 0.0F;
     }
