@@ -1,0 +1,20 @@
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  readability-identifier-naming
+WarningsAsErrors: >
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*
+HeaderFilterRegex: '^(?!.*[/\\](build|out|_deps)[/\\]).*AdaptorPhysX_Native[/\\](include|src|tests)[/\\].*$'
+CheckOptions:
+  readability-identifier-naming.TypeCase: CamelCase
+  readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.VariableCase: camelBack
+  readability-identifier-naming.ConstantCase: CamelCase
+  readability-identifier-naming.ConstantPrefix: k
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE

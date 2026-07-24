@@ -1,0 +1,56 @@
+[CmdletBinding()]
+param(
+    [ValidateSet("cpu", "cuda")]
+    [string]$Backend = "cuda",
+    [ValidateSet("Debug", "Release")]
+    [string]$Configuration = "Debug",
+    [ValidateSet("14.44", "14.38")]
+    [string]$MsvcToolset = "14.44"
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$vsRoot = "C:\Program Files\Microsoft Visual Studio\2022\Community"
+$vcvars = Join-Path $vsRoot "VC\Auxiliary\Build\vcvarsall.bat"
+$ninja = Join-Path $vsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+
+if (-not (Test-Path -LiteralPath $vcvars)) {
+    throw "VS2022 vcvarsall.bat was not found at $vcvars"
+}
+if (-not (Test-Path -LiteralPath $ninja)) {
+    throw "VS2022 bundled Ninja was not found at $ninja"
+}
+
+$environment = & cmd.exe /d /s /c "`"$vcvars`" x64 -vcvars_ver=$MsvcToolset >nul && set"
+if ($LASTEXITCODE -ne 0) {
+    throw "vcvarsall failed for MSVC $MsvcToolset"
+}
+foreach ($line in $environment) {
+    $separator = $line.IndexOf("=")
+    if ($separator -gt 0) {
+        $name = $line.Substring(0, $separator)
+        $value = $line.Substring($separator + 1)
+        Set-Item -Path "Env:$name" -Value $value
+    }
+}
+
+$cudaMode = if ($Backend -eq "cuda") { "ON" } else { "OFF" }
+$preset = "local-$Backend-$($Configuration.ToLowerInvariant())"
+$buildDir = Join-Path $repoRoot "out\build\$preset"
+
+& cmake.exe -S $repoRoot -B $buildDir -G Ninja `
+    "-DCMAKE_MAKE_PROGRAM=$ninja" `
+    "-DCMAKE_BUILD_TYPE=$Configuration" `
+    "-DAPX_ENABLE_CUDA=$cudaMode" `
+    "-DCMAKE_CUDA_ARCHITECTURES=89"
+if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+& cmake.exe --build $buildDir --parallel
+if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+& powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File (Join-Path $PSScriptRoot "verify_architecture.ps1")
+if ($LASTEXITCODE -ne 0) { throw "Architecture checks failed" }
+
+& ctest.exe --test-dir $buildDir --output-on-failure
+if ($LASTEXITCODE -ne 0) { throw "Tests failed" }

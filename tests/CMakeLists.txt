@@ -1,0 +1,2 @@
+apx_add_gtest(apx_scaffold_tests unit/scaffold_test.cpp)
+target_link_libraries(apx_scaffold_tests PRIVATE apx_core apx_backend_cpu)
