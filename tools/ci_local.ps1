@@ -80,5 +80,135 @@ if ($LASTEXITCODE -ne 0) { throw "clang-format verification failed" }
     -File (Join-Path $PSScriptRoot "verify_architecture.ps1")
 if ($LASTEXITCODE -ne 0) { throw "Architecture checks failed" }
 
-& ctest.exe --test-dir $buildDir --output-on-failure
-if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+function Get-CtestLabels {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Test
+    )
+
+    $propertiesMember = $Test.PSObject.Properties["properties"]
+    if ($null -eq $propertiesMember) {
+        return
+    }
+
+    foreach ($property in @($propertiesMember.Value)) {
+        if ($null -eq $property) {
+            continue
+        }
+
+        $nameMember = $property.PSObject.Properties["name"]
+        if ($null -eq $nameMember -or $nameMember.Value -cne "LABELS") {
+            continue
+        }
+
+        $valueMember = $property.PSObject.Properties["value"]
+        if ($null -eq $valueMember) {
+            continue
+        }
+
+        # CTest json-v1 normally represents LABELS as an array. Also accept a
+        # scalar or semicolon-delimited value so this remains robust across
+        # CTest versions and single-label/multi-label tests.
+        foreach ($value in @($valueMember.Value)) {
+            if ($null -eq $value) {
+                continue
+            }
+            foreach ($label in ([string]$value -split ";")) {
+                $trimmedLabel = $label.Trim()
+                if ($trimmedLabel.Length -gt 0) {
+                    $trimmedLabel
+                }
+            }
+        }
+    }
+}
+
+$testManifestText = (& ctest.exe --test-dir $buildDir --show-only=json-v1 | Out-String)
+$testManifestExitCode = $LASTEXITCODE
+if ($testManifestExitCode -ne 0) {
+    throw "Unable to read the CTest test manifest (exit code $testManifestExitCode)"
+}
+
+try {
+    $testManifest = $testManifestText | ConvertFrom-Json
+} catch {
+    throw "Unable to parse the CTest json-v1 test manifest: $($_.Exception.Message)"
+}
+
+if ($null -eq $testManifest) {
+    throw "CTest returned an empty json-v1 test manifest"
+}
+$testsMember = $testManifest.PSObject.Properties["tests"]
+if ($null -eq $testsMember) {
+    throw "CTest json-v1 test manifest does not contain a tests array"
+}
+$discoveredTests = @($testsMember.Value)
+
+$orderedLabels = @("unit", "determinism")
+if ($Backend -eq "cuda") {
+    $orderedLabels += @("crosscheck", "perf")
+}
+$requiredManifestLabels = @($orderedLabels) + @("host")
+
+$labelCounts = @{}
+foreach ($label in $requiredManifestLabels) {
+    $labelCounts[$label] = 0
+}
+$uncoveredTests = [System.Collections.Generic.List[string]]::new()
+$testIndex = 0
+foreach ($test in $discoveredTests) {
+    $testIndex++
+    if ($null -eq $test) {
+        $uncoveredTests.Add("<null test entry $testIndex>")
+        continue
+    }
+
+    $testLabels = @(Get-CtestLabels -Test $test | Sort-Object -Unique)
+    foreach ($label in $testLabels) {
+        if ($labelCounts.ContainsKey($label)) {
+            $labelCounts[$label]++
+        }
+    }
+
+    $hasOrderedLabel = $false
+    foreach ($label in $orderedLabels) {
+        if ($testLabels -ccontains $label) {
+            $hasOrderedLabel = $true
+            break
+        }
+    }
+    if (-not $hasOrderedLabel) {
+        $nameMember = $test.PSObject.Properties["name"]
+        $testName = if ($null -ne $nameMember -and
+            -not [string]::IsNullOrWhiteSpace([string]$nameMember.Value)) {
+            [string]$nameMember.Value
+        } else {
+            "<unnamed test entry $testIndex>"
+        }
+        $labelSummary = if ($testLabels.Count -gt 0) {
+            $testLabels -join ","
+        } else {
+            "<none>"
+        }
+        $uncoveredTests.Add("$testName [labels: $labelSummary]")
+    }
+}
+foreach ($label in $requiredManifestLabels) {
+    if ($labelCounts[$label] -eq 0) {
+        throw "CTest label gate failed: backend '$Backend' has no '$label' tests"
+    }
+    Write-Host "CTest label gate: $label ($($labelCounts[$label]) tests)"
+}
+if ($uncoveredTests.Count -gt 0) {
+    throw "CTest label gate failed: tests not covered by an ordered label: $($uncoveredTests -join '; ')"
+}
+
+foreach ($label in $orderedLabels) {
+    $labelRegex = "^$([regex]::Escape($label))$"
+    Write-Host "Running CTest label: $label"
+    & ctest.exe --test-dir $buildDir --label-regex $labelRegex --output-on-failure
+    $labelExitCode = $LASTEXITCODE
+    if ($labelExitCode -ne 0) {
+        throw "CTest label '$label' failed (exit code $labelExitCode)"
+    }
+}
