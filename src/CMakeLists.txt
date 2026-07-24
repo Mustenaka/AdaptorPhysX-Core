@@ -1,6 +1,8 @@
 add_library(
   apx_core STATIC
   core/bootstrap.cpp
+  core/constraints/constraint_graph.cpp
+  core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp
   core/constraints/distance_constraint.h
   core/math_types.h

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
 #include "core/math_types.h"
 #include "core/particles.h"
@@ -40,6 +41,15 @@ class World final {
   [[nodiscard]] const DistanceConstraintSet& distanceConstraints() const noexcept {
     return distanceConstraints_;
   }
+  [[nodiscard]] const DistanceConstraintSchedule& distanceConstraintSchedule() const noexcept {
+    return distanceConstraintSchedule_;
+  }
+  [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
+  [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
+    return completedSubstepCount_;
+  }
+  // False is terminal: destroy and recreate the World before further use.
+  [[nodiscard]] bool isNumericallyValid() const noexcept { return numericallyValid_; }
 
   // Appends a validated batch in caller order and returns its first stable ID.
   // A zero-length batch is a valid no-op and may use a null particles pointer.
@@ -56,13 +66,32 @@ class World final {
   // iteration method below, but must be reset once before the first iteration.
   void beginDistanceConstraintSubstep() noexcept;
 
-  // Runs exactly one stable insertion-order CPU reference solver iteration.
-  [[nodiscard]] WorldResult solveDistanceConstraintsCpu(float deltaTime) noexcept;
+  // Runs exactly one stable color/group-ordered CPU reference solver iteration
+  // using WorldConfig.fixedTimeStep.
+  [[nodiscard]] WorldResult solveDistanceConstraintsCpu() noexcept;
+
+  // Adds frame time to the accumulator and runs only complete fixed substeps.
+  // The optional output is written only on success.
+  // A numerical failure poisons the World because earlier stable-order writes
+  // may already have committed. A poisoned World rejects all later mutation;
+  // callers must destroy and recreate it.
+  [[nodiscard]] WorldResult step(float frameDeltaTime,
+                                 std::uint32_t* outCompletedSubsteps = nullptr) noexcept;
 
  private:
+  [[nodiscard]] WorldResult poisonNumerically() noexcept;
+  [[nodiscard]] WorldResult integrateParticlesCpu() noexcept;
+  [[nodiscard]] WorldResult solveDistanceConstraintCpu(DistanceConstraintId constraintId) noexcept;
+  [[nodiscard]] WorldResult updateVelocitiesCpu() noexcept;
+  [[nodiscard]] WorldResult runFixedSubstepCpu() noexcept;
+
   WorldConfig config_;
   ParticleSoA particles_;
   DistanceConstraintSet distanceConstraints_;
+  DistanceConstraintSchedule distanceConstraintSchedule_;
+  float accumulatedTime_ = 0.0F;
+  std::uint64_t completedSubstepCount_ = 0;
+  bool numericallyValid_ = true;
 };
 
 }  // namespace apx

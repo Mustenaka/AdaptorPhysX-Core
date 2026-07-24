@@ -46,6 +46,9 @@ void DistanceConstraintSet::resetLambdas() noexcept {
 WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constraints,
                                           std::size_t count,
                                           DistanceConstraintId* outFirstConstraintId) {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
   if (outFirstConstraintId == nullptr || (constraints == nullptr && count != 0)) {
     return WorldResult::kInvalidArgument;
   }
@@ -62,77 +65,95 @@ WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constrai
 
   const auto firstConstraintId = static_cast<DistanceConstraintId>(distanceConstraints_.size());
   distanceConstraints_.appendValidated(constraints, count);
+  distanceConstraintSchedule_.rebuild(distanceConstraints_, particles_.size());
   *outFirstConstraintId = firstConstraintId;
   return WorldResult::kSuccess;
 }
 
-void World::beginDistanceConstraintSubstep() noexcept { distanceConstraints_.resetLambdas(); }
+void World::beginDistanceConstraintSubstep() noexcept {
+  if (numericallyValid_) {
+    distanceConstraints_.resetLambdas();
+  }
+}
 
-WorldResult World::solveDistanceConstraintsCpu(float deltaTime) noexcept {
-  const float deltaTimeSquared = deltaTime * deltaTime;
-  if (!std::isfinite(deltaTime) || deltaTime <= 0.0F || !std::isfinite(deltaTimeSquared) ||
-      deltaTimeSquared <= 0.0F) {
-    return WorldResult::kInvalidArgument;
+WorldResult World::solveDistanceConstraintCpu(DistanceConstraintId constraintId) noexcept {
+  const std::size_t index = static_cast<std::size_t>(constraintId);
+  const float deltaTimeSquared = config_.fixedTimeStep * config_.fixedTimeStep;
+  const auto particleA = static_cast<std::size_t>(distanceConstraints_.particleAIds_[index]);
+  const auto particleB = static_cast<std::size_t>(distanceConstraints_.particleBIds_[index]);
+  Vec3& positionA = particles_.positions_[particleA];
+  Vec3& positionB = particles_.positions_[particleB];
+
+  const Vec3 delta{positionA.x - positionB.x, positionA.y - positionB.y, positionA.z - positionB.z};
+  const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+  if (!std::isfinite(distanceSquared)) {
+    return poisonNumerically();
   }
 
-  for (std::size_t index = 0; index < distanceConstraints_.size(); ++index) {
-    const auto particleA = static_cast<std::size_t>(distanceConstraints_.particleAIds_[index]);
-    const auto particleB = static_cast<std::size_t>(distanceConstraints_.particleBIds_[index]);
-    Vec3& positionA = particles_.positions_[particleA];
-    Vec3& positionB = particles_.positions_[particleB];
+  // Coincident particles have no well-defined constraint gradient. Skipping
+  // the constraint is deterministic and avoids introducing an arbitrary axis.
+  if (distanceSquared == 0.0F) {
+    return WorldResult::kSuccess;
+  }
 
-    const Vec3 delta{positionA.x - positionB.x, positionA.y - positionB.y,
-                     positionA.z - positionB.z};
-    const float distanceSquared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-    if (!std::isfinite(distanceSquared)) {
-      return WorldResult::kNumericalFailure;
-    }
+  const float distance = std::sqrt(distanceSquared);
+  const Vec3 normal{delta.x / distance, delta.y / distance, delta.z / distance};
+  const float inverseMassA = particles_.invMasses_[particleA];
+  const float inverseMassB = particles_.invMasses_[particleB];
+  const float alphaTilde = distanceConstraints_.compliances_[index] / deltaTimeSquared;
+  const float denominator = inverseMassA + inverseMassB + alphaTilde;
+  if (!std::isfinite(alphaTilde) || !std::isfinite(denominator)) {
+    return poisonNumerically();
+  }
 
-    // Coincident particles have no well-defined constraint gradient. Skipping
-    // the constraint is deterministic and avoids introducing an arbitrary axis.
-    if (distanceSquared == 0.0F) {
-      continue;
-    }
+  if (denominator == 0.0F) {
+    return WorldResult::kSuccess;
+  }
 
-    const float distance = std::sqrt(distanceSquared);
-    const Vec3 normal{delta.x / distance, delta.y / distance, delta.z / distance};
-    const float inverseMassA = particles_.invMasses_[particleA];
-    const float inverseMassB = particles_.invMasses_[particleB];
-    const float alphaTilde = distanceConstraints_.compliances_[index] / deltaTimeSquared;
-    const float denominator = inverseMassA + inverseMassB + alphaTilde;
-    if (!std::isfinite(alphaTilde) || !std::isfinite(denominator)) {
-      return WorldResult::kNumericalFailure;
-    }
+  const float constraintValue = distance - distanceConstraints_.restLengths_[index];
+  const float previousLambda = distanceConstraints_.lambdas_[index];
+  // clang-format off
+  // NOTE(needs-decision): 遗留 job 质量约定与标准 XPBD 不一致,native 采用标准 invMass 公式,详见 kickoff
+  // clang-format on
+  const float deltaLambda = (-constraintValue - alphaTilde * previousLambda) / denominator;
+  const float nextLambda = previousLambda + deltaLambda;
+  const Vec3 nextPositionA{
+      positionA.x + inverseMassA * deltaLambda * normal.x,
+      positionA.y + inverseMassA * deltaLambda * normal.y,
+      positionA.z + inverseMassA * deltaLambda * normal.z,
+  };
+  const Vec3 nextPositionB{
+      positionB.x - inverseMassB * deltaLambda * normal.x,
+      positionB.y - inverseMassB * deltaLambda * normal.y,
+      positionB.z - inverseMassB * deltaLambda * normal.z,
+  };
 
-    if (denominator == 0.0F) {
-      continue;
-    }
+  if (!std::isfinite(nextLambda) || !isFinite(nextPositionA) || !isFinite(nextPositionB)) {
+    return poisonNumerically();
+  }
 
-    const float constraintValue = distance - distanceConstraints_.restLengths_[index];
-    const float previousLambda = distanceConstraints_.lambdas_[index];
-    // clang-format off
-    // NOTE(needs-decision): 遗留 job 质量约定与标准 XPBD 不一致,native 采用标准 invMass 公式,详见 kickoff
-    // clang-format on
-    const float deltaLambda = (-constraintValue - alphaTilde * previousLambda) / denominator;
-    const float nextLambda = previousLambda + deltaLambda;
-    const Vec3 nextPositionA{
-        positionA.x + inverseMassA * deltaLambda * normal.x,
-        positionA.y + inverseMassA * deltaLambda * normal.y,
-        positionA.z + inverseMassA * deltaLambda * normal.z,
-    };
-    const Vec3 nextPositionB{
-        positionB.x - inverseMassB * deltaLambda * normal.x,
-        positionB.y - inverseMassB * deltaLambda * normal.y,
-        positionB.z - inverseMassB * deltaLambda * normal.z,
-    };
-
-    if (!std::isfinite(nextLambda) || !isFinite(nextPositionA) || !isFinite(nextPositionB)) {
-      return WorldResult::kNumericalFailure;
-    }
-
-    distanceConstraints_.lambdas_[index] = nextLambda;
+  distanceConstraints_.lambdas_[index] = nextLambda;
+  if (inverseMassA > 0.0F) {
     positionA = nextPositionA;
+  }
+  if (inverseMassB > 0.0F) {
     positionB = nextPositionB;
+  }
+
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::solveDistanceConstraintsCpu() noexcept {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+  for (const DistanceConstraintColorGroup& colorGroup : distanceConstraintSchedule_.colorGroups()) {
+    for (const DistanceConstraintId constraintId : colorGroup) {
+      const WorldResult result = solveDistanceConstraintCpu(constraintId);
+      if (result != WorldResult::kSuccess) {
+        return result;
+      }
+    }
   }
 
   return WorldResult::kSuccess;
