@@ -1,0 +1,309 @@
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include "adaptorphysx/apx_c_api.h"
+
+namespace {
+
+struct WorldOwner final {
+  WorldOwner() = default;
+  ~WorldOwner() {
+    if (handle != nullptr) {
+      (void)apxDestroyWorld(handle);
+    }
+  }
+
+  WorldOwner(const WorldOwner&) = delete;
+  WorldOwner& operator=(const WorldOwner&) = delete;
+  WorldOwner(WorldOwner&& other) noexcept : handle(other.handle) { other.handle = nullptr; }
+  WorldOwner& operator=(WorldOwner&&) = delete;
+
+  ApxWorldHandle handle = nullptr;
+};
+
+[[nodiscard]] ApxWorldDesc makeWorldDesc(float particleRadius = 0.0F) {
+  ApxWorldDesc desc{};
+  desc.structSize = sizeof(desc);
+  desc.backend = APX_BACKEND_CPU;
+  desc.fixedTimeStep = 1.0F / 120.0F;
+  desc.solverIterations = 8;
+  desc.gravity = ApxVec3{0.0F, -9.81F, 0.0F};
+  desc.particleRadius = particleRadius;
+  desc.initialParticleCapacity = 4;
+  return desc;
+}
+
+[[nodiscard]] WorldOwner createCpuWorld(float particleRadius = 0.0F) {
+  WorldOwner owner;
+  ApxWorldDesc desc = makeWorldDesc(particleRadius);
+  EXPECT_EQ(apxCreateWorld(&desc, &owner.handle), APX_RESULT_SUCCESS);
+  EXPECT_NE(owner.handle, nullptr);
+  return owner;
+}
+
+void expectTerminalNumericalFailure(ApxBackendKind backend) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = backend;
+  desc.fixedTimeStep = 1.0F;
+  desc.solverIterations = 1;
+
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const ApxParticleDesc overflowParticle{
+      ApxVec3{std::numeric_limits<float>::max(), 0.0F, 0.0F},
+      ApxVec3{std::numeric_limits<float>::max(), 0.0F, 0.0F},
+      1.0F,
+  };
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, &overflowParticle, 1, &firstId), APX_RESULT_SUCCESS);
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(apxStep(world.handle, 0.0F), APX_RESULT_NUMERICAL_FAILURE);
+
+  ApxBufferView view{
+      reinterpret_cast<const void*>(static_cast<std::uintptr_t>(1)),
+      17,
+      18,
+      19,
+  };
+  EXPECT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(view.data, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(1)));
+  EXPECT_EQ(view.sizeBytes, 17U);
+  EXPECT_EQ(view.elementCount, 18U);
+  EXPECT_EQ(view.elementStrideBytes, 19U);
+
+  firstId = 23;
+  EXPECT_EQ(apxAddParticles(world.handle, &overflowParticle, 1, &firstId),
+            APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(firstId, 23U);
+
+  const ApxDistanceConstraintDesc constraint{0, 1, 1.0F, 0.0F};
+  std::uint32_t firstConstraintId = 29;
+  EXPECT_EQ(apxAddDistanceConstraints(world.handle, &constraint, 1, &firstConstraintId),
+            APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(firstConstraintId, 29U);
+
+  ApxColliderProxy plane{};
+  plane.type = APX_COLLIDER_PLANE;
+  plane.data0.y = 1.0F;
+  EXPECT_EQ(apxSetColliderProxies(world.handle, &plane, 1), APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_NUMERICAL_FAILURE);
+
+  ASSERT_EQ(apxDestroyWorld(world.handle), APX_RESULT_SUCCESS);
+  world.handle = nullptr;
+}
+
+TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
+  std::uint32_t major = UINT32_MAX;
+  std::uint32_t minor = UINT32_MAX;
+  EXPECT_EQ(apxGetAbiVersion(&major, &minor), APX_RESULT_SUCCESS);
+  EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
+  EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
+  EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
+
+  major = 17;
+  EXPECT_EQ(apxGetAbiVersion(&major, nullptr), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(major, 17U);
+  EXPECT_EQ(apxGetAbiVersion(nullptr, &minor), APX_RESULT_INVALID_ARGUMENT);
+}
+
+TEST(CApiWorld, ValidatesDescriptorWithoutOverwritingOutput) {
+  ApxWorldDesc desc = makeWorldDesc();
+  auto sentinel = reinterpret_cast<ApxWorldHandle>(static_cast<std::uintptr_t>(1));
+  ApxWorldHandle output = sentinel;
+
+  desc.structSize = 0;
+  EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+
+  desc = makeWorldDesc();
+  desc.reserved[2] = 1;
+  EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+
+  desc = makeWorldDesc();
+  desc.backend = UINT32_C(99);
+  EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+
+  desc = makeWorldDesc();
+  desc.fixedTimeStep = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+
+  EXPECT_EQ(apxCreateWorld(nullptr, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(apxCreateWorld(&desc, nullptr), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(apxDestroyWorld(nullptr), APX_RESULT_INVALID_HANDLE);
+}
+
+#if !APX_TEST_HAS_CUDA
+TEST(CApiWorld, CpuOnlyLibraryReportsCudaBackendUnsupported) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = APX_BACKEND_CUDA;
+  auto sentinel = reinterpret_cast<ApxWorldHandle>(static_cast<std::uintptr_t>(1));
+  ApxWorldHandle output = sentinel;
+
+  EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_UNSUPPORTED);
+  EXPECT_EQ(output, sentinel);
+}
+#endif
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiCudaLifecycle, StepZeroAndPreMaterializeMapKeepTopologyBuilding) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = APX_BACKEND_CUDA;
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+
+  const ApxParticleDesc particle{ApxVec3{0.0F, 1.0F, 0.0F}, ApxVec3{}, 1.0F};
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  ASSERT_EQ(view.elementCount, 1U);
+  const auto* positions = static_cast<const ApxVec3*>(view.data);
+  ASSERT_NE(positions, nullptr);
+  EXPECT_FLOAT_EQ(positions[0].y, 1.0F);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  ASSERT_EQ(apxStep(world.handle, 0.0F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 1U);
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F / 120.0F), APX_RESULT_SUCCESS);
+  view = {};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  EXPECT_EQ(view.elementCount, 2U);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  firstId = 41;
+  EXPECT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_INVALID_STATE);
+  EXPECT_EQ(firstId, 41U);
+}
+#endif
+
+TEST(CApiTopology, StepZeroDoesNotSealAndPositiveStepDoes) {
+  WorldOwner world = createCpuWorld();
+  const ApxParticleDesc particle{ApxVec3{0.0F, 1.0F, 0.0F}, ApxVec3{}, 1.0F};
+  std::uint32_t firstId = UINT32_MAX;
+
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 0U);
+  ASSERT_EQ(apxStep(world.handle, 0.0F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 1U);
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F / 120.0F), APX_RESULT_SUCCESS);
+  firstId = 91;
+  EXPECT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_INVALID_STATE);
+  EXPECT_EQ(firstId, 91U);
+
+  ApxDistanceConstraintDesc constraint{0, 1, 1.0F, 0.0F};
+  std::uint32_t firstConstraintId = 73;
+  EXPECT_EQ(apxAddDistanceConstraints(world.handle, &constraint, 1, &firstConstraintId),
+            APX_RESULT_INVALID_STATE);
+  EXPECT_EQ(firstConstraintId, 73U);
+}
+
+TEST(CApiBatches, RejectsInvalidInputAtomicallyAndKeepsOutputs) {
+  WorldOwner world = createCpuWorld();
+  ApxParticleDesc particles[2]{};
+  particles[0].inverseMass = 1.0F;
+  particles[1].inverseMass = 1.0F;
+  particles[1].position.x = std::numeric_limits<float>::infinity();
+  std::uint32_t firstId = 55;
+
+  EXPECT_EQ(apxAddParticles(world.handle, particles, 2, &firstId), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(firstId, 55U);
+
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  EXPECT_EQ(view.data, nullptr);
+  EXPECT_EQ(view.sizeBytes, 0U);
+  EXPECT_EQ(view.elementCount, 0U);
+  EXPECT_EQ(view.elementStrideBytes, sizeof(ApxVec3));
+  EXPECT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  firstId = 12;
+  EXPECT_EQ(apxAddParticles(world.handle, nullptr, 0, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 0U);
+}
+
+TEST(CApiMap, EnforcesSingleReadOnlySnapshotAndBlocksMutation) {
+  WorldOwner world = createCpuWorld();
+  const ApxParticleDesc particle{
+      ApxVec3{1.0F, 2.0F, 3.0F},
+      ApxVec3{4.0F, 5.0F, 6.0F},
+      1.0F,
+  };
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  ASSERT_NE(view.data, nullptr);
+  EXPECT_EQ(view.sizeBytes, sizeof(ApxVec3));
+  EXPECT_EQ(view.elementCount, 1U);
+  EXPECT_EQ(view.elementStrideBytes, sizeof(ApxVec3));
+  const auto* positions = static_cast<const ApxVec3*>(view.data);
+  EXPECT_FLOAT_EQ(positions[0].x, 1.0F);
+  EXPECT_FLOAT_EQ(positions[0].y, 2.0F);
+  EXPECT_FLOAT_EQ(positions[0].z, 3.0F);
+
+  ApxBufferView untouched{
+      reinterpret_cast<const void*>(static_cast<std::uintptr_t>(1)),
+      17,
+      18,
+      19,
+  };
+  EXPECT_EQ(apxMapParticleBuffer(world.handle, &untouched), APX_RESULT_ALREADY_MAPPED);
+  EXPECT_EQ(untouched.sizeBytes, 17U);
+  EXPECT_EQ(apxStep(world.handle, 0.0F), APX_RESULT_ALREADY_MAPPED);
+  EXPECT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_ALREADY_MAPPED);
+  EXPECT_EQ(apxSetColliderProxies(world.handle, nullptr, 0), APX_RESULT_ALREADY_MAPPED);
+
+  EXPECT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+  EXPECT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_NOT_MAPPED);
+}
+
+TEST(CApiCollision, AllowsProxyReplacementAfterTopologySeal) {
+  WorldOwner world = createCpuWorld(0.1F);
+  const ApxParticleDesc particle{
+      ApxVec3{0.0F, -1.0F, 0.0F},
+      ApxVec3{},
+      1.0F,
+  };
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, &particle, 1, &firstId), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(world.handle, 1.0F / 120.0F), APX_RESULT_SUCCESS);
+
+  ApxColliderProxy plane{};
+  plane.type = APX_COLLIDER_PLANE;
+  plane.data0.y = 2.0F;
+  ASSERT_EQ(apxSetColliderProxies(world.handle, &plane, 1), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(world.handle, 1.0F / 120.0F), APX_RESULT_SUCCESS);
+
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  const auto* positions = static_cast<const ApxVec3*>(view.data);
+  ASSERT_NE(positions, nullptr);
+  EXPECT_GE(positions[0].y, 0.099F);
+  EXPECT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+  EXPECT_EQ(apxSetColliderProxies(world.handle, nullptr, 0), APX_RESULT_SUCCESS);
+}
+
+TEST(CApiTerminalState, CpuNumericalFailureIsStickyUntilDestroy) {
+  expectTerminalNumericalFailure(APX_BACKEND_CPU);
+}
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiTerminalState, CudaNumericalFailureIsStickyUntilDestroy) {
+  expectTerminalNumericalFailure(APX_BACKEND_CUDA);
+}
+#endif
+
+}  // namespace

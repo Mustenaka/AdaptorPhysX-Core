@@ -1,0 +1,477 @@
+#include "adaptorphysx/apx_c_api.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "compute/backend.h"
+#include "core/collision/collider_proxy.h"
+#include "core/constraints/distance_constraint.h"
+#include "core/math_types.h"
+#include "core/particles.h"
+#include "core/world.h"
+
+#ifndef APX_HAS_CUDA
+#define APX_HAS_CUDA 0
+#endif
+
+#if APX_HAS_CUDA
+#include "compute/cuda/cuda_backend.h"
+#include "compute/cuda/cuda_distance_pipeline.h"
+#endif
+
+namespace {
+
+enum class ApxWorldPhase : std::uint8_t {
+  kBuilding = 0,
+  kRunning,
+  kTerminal,
+};
+
+}  // namespace
+
+struct ApxWorld final {
+  explicit ApxWorld(ApxBackendKind selectedBackend, std::unique_ptr<apx::World> initialWorld)
+      : backend(selectedBackend), stagingOrCpuWorld(std::move(initialWorld)) {}
+
+  ApxBackendKind backend = APX_BACKEND_CPU;
+  std::unique_ptr<apx::World> stagingOrCpuWorld;
+#if APX_HAS_CUDA
+  std::unique_ptr<apx::compute::CudaDistancePipeline> cudaPipeline;
+#endif
+  std::vector<ApxVec3> mappedPositions;
+  ApxWorldPhase phase = ApxWorldPhase::kBuilding;
+  ApxResult terminalResult = APX_RESULT_INVALID_STATE;
+  bool mapped = false;
+};
+
+namespace {
+
+static_assert(sizeof(float) == 4);
+static_assert(std::numeric_limits<float>::is_iec559);
+static_assert(sizeof(ApxResult) == 4);
+static_assert(sizeof(ApxVec3) == 12);
+static_assert(sizeof(ApxVec4) == 16);
+static_assert(sizeof(ApxWorldDesc) == 48);
+static_assert(sizeof(ApxParticleDesc) == 28);
+static_assert(sizeof(ApxDistanceConstraintDesc) == 16);
+static_assert(sizeof(ApxColliderProxy) == 48);
+static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24);
+static_assert(std::is_standard_layout_v<ApxWorldDesc>);
+static_assert(std::is_standard_layout_v<ApxParticleDesc>);
+static_assert(std::is_standard_layout_v<ApxDistanceConstraintDesc>);
+static_assert(std::is_standard_layout_v<ApxColliderProxy>);
+static_assert(std::is_standard_layout_v<ApxBufferView>);
+
+[[nodiscard]] bool hasZeroReservedFields(const ApxWorldDesc& desc) noexcept {
+  return desc.reserved[0] == 0 && desc.reserved[1] == 0 && desc.reserved[2] == 0;
+}
+
+[[nodiscard]] apx::Vec3 toCore(ApxVec3 value) noexcept {
+  return apx::Vec3{value.x, value.y, value.z};
+}
+
+[[nodiscard]] apx::Vec4 toCore(ApxVec4 value) noexcept {
+  return apx::Vec4{value.x, value.y, value.z, value.w};
+}
+
+[[nodiscard]] ApxResult mapWorldResult(apx::WorldResult result) noexcept {
+  switch (result) {
+    case apx::WorldResult::kSuccess:
+      return APX_RESULT_SUCCESS;
+    case apx::WorldResult::kInvalidArgument:
+      return APX_RESULT_INVALID_ARGUMENT;
+    case apx::WorldResult::kCapacityExceeded:
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    case apx::WorldResult::kNumericalFailure:
+      return APX_RESULT_NUMERICAL_FAILURE;
+  }
+  return APX_RESULT_INTERNAL_ERROR;
+}
+
+[[nodiscard]] ApxResult mapComputeResult(apx::compute::Result result) noexcept {
+  switch (result) {
+    case apx::compute::Result::kSuccess:
+      return APX_RESULT_SUCCESS;
+    case apx::compute::Result::kInvalidArgument:
+      return APX_RESULT_INVALID_ARGUMENT;
+    case apx::compute::Result::kOutOfBounds:
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    case apx::compute::Result::kAlreadyMapped:
+      return APX_RESULT_ALREADY_MAPPED;
+    case apx::compute::Result::kNotMapped:
+      return APX_RESULT_NOT_MAPPED;
+    case apx::compute::Result::kUnsupported:
+      return APX_RESULT_UNSUPPORTED;
+    case apx::compute::Result::kOutOfMemory:
+      return APX_RESULT_OUT_OF_MEMORY;
+    case apx::compute::Result::kBackendError:
+      return APX_RESULT_BACKEND_ERROR;
+    case apx::compute::Result::kNumericalFailure:
+      return APX_RESULT_NUMERICAL_FAILURE;
+    case apx::compute::Result::kInvalidHandle:
+      // ABI callers cannot supply internal compute buffers. Reaching this case
+      // therefore denotes an implementation invariant failure.
+      return APX_RESULT_INTERNAL_ERROR;
+  }
+  return APX_RESULT_INTERNAL_ERROR;
+}
+
+[[nodiscard]] bool isTerminalResult(ApxResult result) noexcept {
+  return result == APX_RESULT_NUMERICAL_FAILURE || result == APX_RESULT_BACKEND_ERROR ||
+         result == APX_RESULT_INTERNAL_ERROR;
+}
+
+[[nodiscard]] ApxResult commitResult(ApxWorld* world, ApxResult result) noexcept {
+  if (world != nullptr && isTerminalResult(result)) {
+    world->phase = ApxWorldPhase::kTerminal;
+    world->terminalResult = result;
+  }
+  return result;
+}
+
+[[nodiscard]] ApxResult validateUsableWorld(ApxWorldHandle world) noexcept {
+  if (world == nullptr) {
+    return APX_RESULT_INVALID_HANDLE;
+  }
+  if (world->phase == ApxWorldPhase::kTerminal) {
+    return world->terminalResult;
+  }
+  return APX_RESULT_SUCCESS;
+}
+
+[[nodiscard]] ApxResult validateMutableWorld(ApxWorldHandle world) noexcept {
+  const ApxResult result = validateUsableWorld(world);
+  if (result != APX_RESULT_SUCCESS) {
+    return result;
+  }
+  if (world->mapped) {
+    return APX_RESULT_ALREADY_MAPPED;
+  }
+  return APX_RESULT_SUCCESS;
+}
+
+template <typename Function>
+[[nodiscard]] ApxResult guardExceptions(ApxWorld* world, Function&& function) noexcept {
+  try {
+    return function();
+  } catch (const std::bad_alloc&) {
+    return APX_RESULT_OUT_OF_MEMORY;
+  } catch (const std::length_error&) {
+    return APX_RESULT_CAPACITY_EXCEEDED;
+  } catch (const std::invalid_argument&) {
+    return APX_RESULT_INVALID_ARGUMENT;
+  } catch (...) {
+    return commitResult(world, APX_RESULT_INTERNAL_ERROR);
+  }
+}
+
+[[nodiscard]] std::vector<apx::ParticleDesc> convertParticles(const ApxParticleDesc* particles,
+                                                              std::uint32_t count) {
+  std::vector<apx::ParticleDesc> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::ParticleDesc{
+        toCore(particles[index].position),
+        toCore(particles[index].velocity),
+        particles[index].inverseMass,
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::DistanceConstraintDesc> convertDistanceConstraints(
+    const ApxDistanceConstraintDesc* constraints, std::uint32_t count) {
+  std::vector<apx::DistanceConstraintDesc> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::DistanceConstraintDesc{
+        constraints[index].particleA,
+        constraints[index].particleB,
+        constraints[index].restLength,
+        constraints[index].compliance,
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::ColliderProxy> convertColliderProxies(
+    const ApxColliderProxy* proxies, std::uint32_t count) {
+  std::vector<apx::ColliderProxy> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    apx::ColliderProxy proxy{};
+    proxy.type = static_cast<apx::ColliderProxyType>(proxies[index].type);
+    proxy.reserved[0] = proxies[index].reserved[0];
+    proxy.reserved[1] = proxies[index].reserved[1];
+    proxy.reserved[2] = proxies[index].reserved[2];
+    proxy.data0 = toCore(proxies[index].data0);
+    proxy.data1 = toCore(proxies[index].data1);
+    converted.push_back(proxy);
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<ApxVec3> convertMappedPositions(const std::vector<apx::Vec3>& positions) {
+  std::vector<ApxVec3> converted;
+  converted.reserve(positions.size());
+  for (const apx::Vec3& position : positions) {
+    converted.push_back(ApxVec3{position.x, position.y, position.z});
+  }
+  return converted;
+}
+
+}  // namespace
+
+extern "C" APX_API ApxResult APX_CALL apxGetAbiVersion(std::uint32_t* outMajor,
+                                                       std::uint32_t* outMinor) APX_NOEXCEPT {
+  return guardExceptions(nullptr, [&]() -> ApxResult {
+    if (outMajor == nullptr || outMinor == nullptr) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    *outMajor = APX_ABI_VERSION_MAJOR;
+    *outMinor = APX_ABI_VERSION_MINOR;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxCreateWorld(const ApxWorldDesc* desc,
+                                                     ApxWorldHandle* outWorld) APX_NOEXCEPT {
+  return guardExceptions(nullptr, [&]() -> ApxResult {
+    if (desc == nullptr || outWorld == nullptr || desc->structSize != sizeof(ApxWorldDesc) ||
+        !hasZeroReservedFields(*desc)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    if (desc->backend != APX_BACKEND_CPU && desc->backend != APX_BACKEND_CUDA) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const apx::WorldConfig config{
+        desc->fixedTimeStep,           desc->solverIterations, toCore(desc->gravity),
+        desc->initialParticleCapacity, desc->particleRadius,
+    };
+    if (!apx::isValidWorldConfig(config)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    if (desc->backend == APX_BACKEND_CUDA) {
+#if APX_HAS_CUDA
+      if (apx::compute::cuda::backendProbe() != 0) {
+        return APX_RESULT_BACKEND_ERROR;
+      }
+#else
+      return APX_RESULT_UNSUPPORTED;
+#endif
+    }
+
+    auto coreWorld = std::make_unique<apx::World>(config);
+    auto handle = std::make_unique<ApxWorld>(desc->backend, std::move(coreWorld));
+    *outWorld = handle.release();
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxDestroyWorld(ApxWorldHandle world) APX_NOEXCEPT {
+  return guardExceptions(nullptr, [&]() -> ApxResult {
+    if (world == nullptr) {
+      return APX_RESULT_INVALID_HANDLE;
+    }
+    delete world;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxAddParticles(ApxWorldHandle world, const ApxParticleDesc* particles, std::uint32_t count,
+                std::uint32_t* outFirstParticleId) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (outFirstParticleId == nullptr || (particles == nullptr && count != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::ParticleDesc> converted = convertParticles(particles, count);
+    apx::ParticleId firstParticleId = 0;
+    result = mapWorldResult(world->stagingOrCpuWorld->addParticles(
+        converted.empty() ? nullptr : converted.data(), converted.size(), &firstParticleId));
+    if (result == APX_RESULT_SUCCESS) {
+      *outFirstParticleId = firstParticleId;
+    }
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxAddDistanceConstraints(ApxWorldHandle world, const ApxDistanceConstraintDesc* constraints,
+                          std::uint32_t count, std::uint32_t* outFirstConstraintId) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (outFirstConstraintId == nullptr || (constraints == nullptr && count != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::DistanceConstraintDesc> converted =
+        convertDistanceConstraints(constraints, count);
+    apx::DistanceConstraintId firstConstraintId = 0;
+    result = mapWorldResult(world->stagingOrCpuWorld->addDistanceConstraints(
+        converted.empty() ? nullptr : converted.data(), converted.size(), &firstConstraintId));
+    if (result == APX_RESULT_SUCCESS) {
+      *outFirstConstraintId = firstConstraintId;
+    }
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
+                                                            const ApxColliderProxy* proxies,
+                                                            std::uint32_t count) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (proxies == nullptr && count != 0) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::ColliderProxy> converted = convertColliderProxies(proxies, count);
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      result = mapComputeResult(world->cudaPipeline->setColliderProxies(
+          converted.empty() ? nullptr : converted.data(), converted.size()));
+    } else
+#endif
+    {
+      result = mapWorldResult(world->stagingOrCpuWorld->setColliderProxies(
+          converted.empty() ? nullptr : converted.data(), converted.size()));
+    }
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxStep(ApxWorldHandle world,
+                                              float frameDeltaTime) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (!std::isfinite(frameDeltaTime) || frameDeltaTime < 0.0F) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    if (frameDeltaTime == 0.0F) {
+      return APX_RESULT_SUCCESS;
+    }
+
+    if (world->backend == APX_BACKEND_CPU) {
+      result = mapWorldResult(world->stagingOrCpuWorld->step(frameDeltaTime));
+      if (result == APX_RESULT_SUCCESS) {
+        world->phase = ApxWorldPhase::kRunning;
+      }
+      return commitResult(world, result);
+    }
+
+#if APX_HAS_CUDA
+    if (world->cudaPipeline == nullptr) {
+      std::unique_ptr<apx::compute::CudaDistancePipeline> pipeline;
+      apx::compute::Result computeResult =
+          apx::compute::CudaDistancePipeline::create(*world->stagingOrCpuWorld, &pipeline);
+      if (computeResult == apx::compute::Result::kSuccess) {
+        computeResult = pipeline->step(frameDeltaTime);
+      }
+      if (computeResult == apx::compute::Result::kSuccess) {
+        computeResult = pipeline->sync();
+      }
+      result = mapComputeResult(computeResult);
+      if (result == APX_RESULT_SUCCESS) {
+        world->cudaPipeline = std::move(pipeline);
+        world->phase = ApxWorldPhase::kRunning;
+      }
+      return commitResult(world, result);
+    }
+
+    apx::compute::Result computeResult = world->cudaPipeline->step(frameDeltaTime);
+    if (computeResult == apx::compute::Result::kSuccess) {
+      computeResult = world->cudaPipeline->sync();
+    }
+    return commitResult(world, mapComputeResult(computeResult));
+#else
+    return APX_RESULT_UNSUPPORTED;
+#endif
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxMapParticleBuffer(ApxWorldHandle world,
+                                                           ApxBufferView* outView) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (outView == nullptr) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    if (world->mapped) {
+      return APX_RESULT_ALREADY_MAPPED;
+    }
+
+    std::vector<ApxVec3> mappedPositions;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      apx::compute::DistancePipelineSnapshot snapshot;
+      result = mapComputeResult(world->cudaPipeline->download(&snapshot));
+      if (result != APX_RESULT_SUCCESS) {
+        return commitResult(world, result);
+      }
+      mappedPositions = convertMappedPositions(snapshot.positions);
+    } else
+#endif
+    {
+      mappedPositions = convertMappedPositions(world->stagingOrCpuWorld->particles().positions());
+    }
+
+    world->mappedPositions = std::move(mappedPositions);
+    ApxBufferView view{};
+    view.data = world->mappedPositions.empty() ? nullptr : world->mappedPositions.data();
+    view.sizeBytes = static_cast<std::uint64_t>(world->mappedPositions.size()) * sizeof(ApxVec3);
+    view.elementCount = static_cast<std::uint32_t>(world->mappedPositions.size());
+    view.elementStrideBytes = sizeof(ApxVec3);
+    world->mapped = true;
+    *outView = view;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxUnmapParticleBuffer(ApxWorldHandle world) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    const ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (!world->mapped) {
+      return APX_RESULT_NOT_MAPPED;
+    }
+    world->mapped = false;
+    world->mappedPositions.clear();
+    return APX_RESULT_SUCCESS;
+  });
+}
