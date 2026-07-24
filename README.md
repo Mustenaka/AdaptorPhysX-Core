@@ -13,5 +13,8 @@ CUDA validation lane.
 
 Use `tools/ci_local.ps1` for the supported local build and test flow. Visual Studio
 generators and unsupported-host overrides are intentionally not used.
+The bare command defaults to the CUDA Release lane so it enforces the Phase 0
+DL-5 performance gate; pass `-Backend` or `-Configuration` explicitly for other
+local lanes.
 
 The authoritative requirements live in the superproject `docs/` directory.
