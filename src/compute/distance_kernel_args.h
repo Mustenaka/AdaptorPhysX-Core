@@ -15,6 +15,7 @@ struct IntegrateKernelArgs final {
   Buffer previousPositions{};
   Buffer velocities{};
   Buffer inverseMasses{};
+  Buffer numericalStatus{};
   std::uint32_t particleCount = 0;
   float deltaTime = 0.0F;
   Vec3 gravity{};
@@ -22,6 +23,7 @@ struct IntegrateKernelArgs final {
 
 struct ClearLambdasKernelArgs final {
   Buffer lambdas{};
+  Buffer numericalStatus{};
   std::uint32_t constraintCount = 0;
 };
 
@@ -34,6 +36,7 @@ struct SolveDistanceKernelArgs final {
   Buffer compliances{};
   Buffer lambdas{};
   Buffer constraintOrder{};
+  Buffer numericalStatus{};
   std::uint32_t particleCount = 0;
   std::uint32_t constraintCount = 0;
   std::uint32_t orderOffset = 0;
@@ -46,6 +49,7 @@ struct UpdateVelocityKernelArgs final {
   Buffer previousPositions{};
   Buffer velocities{};
   Buffer inverseMasses{};
+  Buffer numericalStatus{};
   std::uint32_t particleCount = 0;
   float inverseDeltaTime = 0.0F;
 };

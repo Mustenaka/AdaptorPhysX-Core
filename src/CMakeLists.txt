@@ -27,7 +27,7 @@ if(APX_CUDA_ENABLED)
     apx_backend_cuda STATIC
     compute/cuda/cuda_backend.cu
     compute/cuda/cuda_backend.h
-    compute/cuda/cuda_distance_pipeline.cu
+    compute/cuda/cuda_distance_pipeline.cpp
     compute/cuda/cuda_distance_pipeline.h
     compute/distance_kernel_args.h)
   target_include_directories(apx_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

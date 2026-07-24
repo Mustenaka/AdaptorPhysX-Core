@@ -21,6 +21,7 @@ enum class Result : std::uint8_t {
   kUnsupported,
   kOutOfMemory,
   kBackendError,
+  kNumericalFailure,
 };
 
 enum class BufferUsage : std::uint8_t {
