@@ -84,6 +84,11 @@ enum class ReduceOperation : std::uint8_t {
 };
 
 struct ReduceDesc final {
+  // Reduction reads elementCount contiguous float values starting at byte zero
+  // and writes one float at byte zero of output. The deterministic sum uses
+  // adjacent pairs at every tree level. A missing right value is +0.0F.
+  // elementCount == 0 writes +0.0F; elementCount == 1 is an exact bit copy.
+  // Input and output buffers must not alias.
   ReduceOperation operation = ReduceOperation::kSumFloat32;
   Buffer input{};
   std::size_t elementCount = 0;

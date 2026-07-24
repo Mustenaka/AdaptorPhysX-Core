@@ -9,10 +9,22 @@ apx_add_gtest(apx_backend_buffer_tests unit/backend_buffer_test.cpp)
 target_include_directories(apx_backend_buffer_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_backend_buffer_tests PRIVATE apx_backend_cpu)
 
+apx_add_gtest(apx_deterministic_reduction_tests unit/deterministic_reduction_test.cpp)
+target_include_directories(apx_deterministic_reduction_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_deterministic_reduction_tests PRIVATE apx_backend_cpu)
+
 if(APX_CUDA_ENABLED)
   apx_add_gtest(apx_cuda_runtime_probe_tests unit/cuda_runtime_probe_test.cpp)
   target_include_directories(apx_cuda_runtime_probe_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_cuda_runtime_probe_tests PRIVATE apx_backend_cuda)
+
+  apx_add_gtest(apx_reduction_cpu_cuda_tests crosscheck/reduction_cpu_cuda_test.cpp)
+  target_include_directories(apx_reduction_cpu_cuda_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(
+    apx_reduction_cpu_cuda_tests
+    PRIVATE
+      apx_backend_cpu
+      apx_backend_cuda)
 endif()
 
 apx_add_gtest(apx_distance_constraint_tests unit/distance_constraint_test.cpp)
