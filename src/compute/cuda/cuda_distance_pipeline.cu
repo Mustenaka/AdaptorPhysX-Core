@@ -1,0 +1,428 @@
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <new>
+#include <utility>
+#include <vector>
+
+#include "compute/cuda/cuda_backend.h"
+#include "compute/cuda/cuda_distance_pipeline.h"
+#include "compute/distance_kernel_args.h"
+#include "core/world.h"
+
+namespace apx::compute {
+namespace {
+
+constexpr std::uint32_t kDistanceBlockSize = 256;
+
+[[nodiscard]] DispatchDesc makeDispatch(KernelId kernel, const KernelArg* argument,
+                                        std::uint32_t elementCount) noexcept {
+  const std::uint32_t gridSize =
+      elementCount / kDistanceBlockSize + (elementCount % kDistanceBlockSize != 0 ? 1U : 0U);
+  return DispatchDesc{
+      kernel,
+      Dim3{gridSize == 0 ? 1U : gridSize, 1, 1},
+      Dim3{kDistanceBlockSize, 1, 1},
+      argument,
+      1,
+      {},
+  };
+}
+
+template <typename Arguments>
+[[nodiscard]] KernelArg asKernelArg(const Arguments& arguments) noexcept {
+  return KernelArg{&arguments, sizeof(arguments)};
+}
+
+}  // namespace
+
+class CudaDistancePipeline::Impl final {
+ public:
+  [[nodiscard]] Result initialize(const World& source) noexcept {
+    if (!source.isNumericallyValid() ||
+        source.particles().size() > std::numeric_limits<std::uint32_t>::max() ||
+        source.distanceConstraints().size() > std::numeric_limits<std::uint32_t>::max()) {
+      return Result::kInvalidArgument;
+    }
+
+    backend_ = createCudaBackend();
+    if (backend_ == nullptr) {
+      return Result::kBackendError;
+    }
+
+    config_ = source.config();
+    particleCount_ = static_cast<std::uint32_t>(source.particles().size());
+    constraintCount_ = static_cast<std::uint32_t>(source.distanceConstraints().size());
+    accumulatedTime_ = source.accumulatedTime();
+    completedSubstepCount_ = source.completedSubstepCount();
+
+    try {
+      colorOffsets_.reserve(source.distanceConstraintSchedule().colorCount() + 1);
+      constraintOrder_.reserve(source.distanceConstraints().size());
+      colorOffsets_.push_back(0);
+      for (const DistanceConstraintColorGroup& colorGroup :
+           source.distanceConstraintSchedule().colorGroups()) {
+        constraintOrder_.insert(constraintOrder_.end(), colorGroup.begin(), colorGroup.end());
+        colorOffsets_.push_back(static_cast<std::uint32_t>(constraintOrder_.size()));
+      }
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+
+    if (constraintOrder_.size() != source.distanceConstraints().size()) {
+      return Result::kInvalidArgument;
+    }
+
+    Result result = allocateAndUpload(source.particles().positions(), &positions_);
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.particles().previousPositions(), &previousPositions_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.particles().velocities(), &velocities_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.particles().invMasses(), &inverseMasses_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.distanceConstraints().particleAIds(), &particleAIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.distanceConstraints().particleBIds(), &particleBIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.distanceConstraints().restLengths(), &restLengths_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.distanceConstraints().compliances(), &compliances_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.distanceConstraints().lambdas(), &lambdas_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(constraintOrder_, &constraintOrderBuffer_);
+    }
+    return result;
+  }
+
+  [[nodiscard]] Result step(float frameDeltaTime, std::uint32_t* outCompletedSubsteps) noexcept {
+    if (poisoned_) {
+      return Result::kBackendError;
+    }
+    if (!std::isfinite(frameDeltaTime) || frameDeltaTime < 0.0F) {
+      return Result::kInvalidArgument;
+    }
+    if (frameDeltaTime == 0.0F) {
+      if (outCompletedSubsteps != nullptr) {
+        *outCompletedSubsteps = 0;
+      }
+      return Result::kSuccess;
+    }
+
+    const float pendingTime = accumulatedTime_ + frameDeltaTime;
+    if (!std::isfinite(pendingTime)) {
+      poisoned_ = true;
+      return Result::kBackendError;
+    }
+
+    const float substepQuotient = pendingTime / config_.fixedTimeStep;
+    constexpr float kUint32ExclusiveUpperBound = 4294967296.0F;
+    if (!std::isfinite(substepQuotient) || substepQuotient >= kUint32ExclusiveUpperBound) {
+      return Result::kOutOfBounds;
+    }
+
+    std::uint32_t substepCount = static_cast<std::uint32_t>(substepQuotient);
+    float remainder = pendingTime - static_cast<float>(substepCount) * config_.fixedTimeStep;
+    while (remainder < 0.0F && substepCount > 0) {
+      --substepCount;
+      remainder += config_.fixedTimeStep;
+    }
+    while (remainder >= config_.fixedTimeStep) {
+      if (substepCount == std::numeric_limits<std::uint32_t>::max()) {
+        return Result::kOutOfBounds;
+      }
+      ++substepCount;
+      remainder -= config_.fixedTimeStep;
+    }
+    if (!std::isfinite(remainder) || remainder < 0.0F) {
+      poisoned_ = true;
+      return Result::kBackendError;
+    }
+    if (substepCount > std::numeric_limits<std::uint64_t>::max() - completedSubstepCount_) {
+      return Result::kOutOfBounds;
+    }
+    if (remainder == 0.0F) {
+      remainder = 0.0F;
+    }
+
+    for (std::uint32_t substep = 0; substep < substepCount; ++substep) {
+      const Result result = enqueueFixedSubstep();
+      if (result != Result::kSuccess) {
+        poisoned_ = true;
+        return result;
+      }
+    }
+
+    accumulatedTime_ = remainder;
+    completedSubstepCount_ += substepCount;
+    if (outCompletedSubsteps != nullptr) {
+      *outCompletedSubsteps = substepCount;
+    }
+    return Result::kSuccess;
+  }
+
+  [[nodiscard]] Result sync() noexcept {
+    if (backend_ == nullptr) {
+      return Result::kBackendError;
+    }
+    const Result result = backend_->sync();
+    if (result != Result::kSuccess) {
+      poisoned_ = true;
+    }
+    return result;
+  }
+
+  [[nodiscard]] Result download(DistancePipelineSnapshot* outSnapshot) noexcept {
+    if (outSnapshot == nullptr || backend_ == nullptr) {
+      return Result::kInvalidArgument;
+    }
+
+    DistancePipelineSnapshot snapshot;
+    try {
+      snapshot.positions.resize(particleCount_);
+      snapshot.previousPositions.resize(particleCount_);
+      snapshot.velocities.resize(particleCount_);
+      snapshot.inverseMasses.resize(particleCount_);
+      snapshot.lambdas.resize(constraintCount_);
+      snapshot.particleAIds.resize(constraintCount_);
+      snapshot.particleBIds.resize(constraintCount_);
+      snapshot.constraintOrder.resize(constraintCount_);
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+
+    Result result = downloadBuffer(positions_, &snapshot.positions);
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(previousPositions_, &snapshot.previousPositions);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(velocities_, &snapshot.velocities);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(inverseMasses_, &snapshot.inverseMasses);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(lambdas_, &snapshot.lambdas);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(particleAIds_, &snapshot.particleAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(particleBIds_, &snapshot.particleBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(constraintOrderBuffer_, &snapshot.constraintOrder);
+    }
+    if (result != Result::kSuccess) {
+      poisoned_ = true;
+      return result;
+    }
+
+    *outSnapshot = std::move(snapshot);
+    return Result::kSuccess;
+  }
+
+  [[nodiscard]] std::size_t particleCount() const noexcept { return particleCount_; }
+  [[nodiscard]] std::size_t constraintCount() const noexcept { return constraintCount_; }
+  [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
+  [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
+    return completedSubstepCount_;
+  }
+  [[nodiscard]] std::uint64_t enqueuedLambdaClearCount() const noexcept {
+    return enqueuedLambdaClearCount_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& constraintOrder() const noexcept {
+    return constraintOrder_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& colorOffsets() const noexcept {
+    return colorOffsets_;
+  }
+
+ private:
+  template <typename Element>
+  [[nodiscard]] Result allocateAndUpload(const std::vector<Element>& source,
+                                         Buffer* outBuffer) noexcept {
+    if (source.empty()) {
+      return Result::kSuccess;
+    }
+    if (source.size() > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
+      return Result::kOutOfBounds;
+    }
+
+    const std::size_t sizeBytes = source.size() * sizeof(Element);
+    Result result = backend_->allocate(sizeBytes, BufferUsage::kStorage, outBuffer);
+    if (result == Result::kSuccess) {
+      result = backend_->upload(*outBuffer, 0, source.data(), sizeBytes);
+    }
+    return result;
+  }
+
+  template <typename Element>
+  [[nodiscard]] Result downloadBuffer(const Buffer& source,
+                                      std::vector<Element>* destination) noexcept {
+    if (destination->empty()) {
+      return Result::kSuccess;
+    }
+    return backend_->download(source, 0, destination->data(),
+                              destination->size() * sizeof(Element));
+  }
+
+  template <typename Arguments>
+  [[nodiscard]] Result enqueue(KernelId kernel, const Arguments& arguments,
+                               std::uint32_t elementCount) noexcept {
+    const KernelArg kernelArgument = asKernelArg(arguments);
+    const DispatchDesc dispatch = makeDispatch(kernel, &kernelArgument, elementCount);
+    return backend_->dispatch(dispatch);
+  }
+
+  [[nodiscard]] Result enqueueFixedSubstep() noexcept {
+    Result result = Result::kSuccess;
+    if (constraintCount_ != 0) {
+      const ClearLambdasKernelArgs clearArguments{lambdas_, constraintCount_};
+      result = enqueue(KernelId::kClearLambdas, clearArguments, constraintCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+      ++enqueuedLambdaClearCount_;
+    }
+
+    if (particleCount_ != 0) {
+      const IntegrateKernelArgs integrateArguments{
+          positions_,     previousPositions_,    velocities_,     inverseMasses_,
+          particleCount_, config_.fixedTimeStep, config_.gravity,
+      };
+      result = enqueue(KernelId::kIntegrate, integrateArguments, particleCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+    }
+
+    for (std::uint32_t iteration = 0; iteration < config_.solverIterations; ++iteration) {
+      for (std::size_t color = 0; color + 1 < colorOffsets_.size(); ++color) {
+        const std::uint32_t begin = colorOffsets_[color];
+        const std::uint32_t end = colorOffsets_[color + 1];
+        const std::uint32_t colorCount = end - begin;
+        if (colorCount == 0) {
+          continue;
+        }
+        const SolveDistanceKernelArgs solveArguments{
+            positions_,   inverseMasses_, particleAIds_,          particleBIds_,  restLengths_,
+            compliances_, lambdas_,       constraintOrderBuffer_, particleCount_, constraintCount_,
+            begin,        colorCount,     config_.fixedTimeStep,
+        };
+        result = enqueue(KernelId::kSolveDistance, solveArguments, colorCount);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+      }
+    }
+
+    if (particleCount_ != 0) {
+      const UpdateVelocityKernelArgs updateArguments{
+          positions_,     previousPositions_, velocities_,
+          inverseMasses_, particleCount_,     1.0F / config_.fixedTimeStep,
+      };
+      result = enqueue(KernelId::kUpdateVelocity, updateArguments, particleCount_);
+    }
+    return result;
+  }
+
+  std::unique_ptr<Backend> backend_;
+  WorldConfig config_{};
+  Buffer positions_{};
+  Buffer previousPositions_{};
+  Buffer velocities_{};
+  Buffer inverseMasses_{};
+  Buffer particleAIds_{};
+  Buffer particleBIds_{};
+  Buffer restLengths_{};
+  Buffer compliances_{};
+  Buffer lambdas_{};
+  Buffer constraintOrderBuffer_{};
+  std::vector<std::uint32_t> constraintOrder_;
+  std::vector<std::uint32_t> colorOffsets_;
+  std::uint32_t particleCount_ = 0;
+  std::uint32_t constraintCount_ = 0;
+  float accumulatedTime_ = 0.0F;
+  std::uint64_t completedSubstepCount_ = 0;
+  std::uint64_t enqueuedLambdaClearCount_ = 0;
+  bool poisoned_ = false;
+};
+
+Result CudaDistancePipeline::create(const World& source,
+                                    std::unique_ptr<CudaDistancePipeline>* outPipeline) noexcept {
+  if (outPipeline == nullptr || *outPipeline != nullptr) {
+    return Result::kInvalidArgument;
+  }
+
+  try {
+    auto impl = std::make_unique<Impl>();
+    const Result result = impl->initialize(source);
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    *outPipeline = std::unique_ptr<CudaDistancePipeline>(new CudaDistancePipeline(std::move(impl)));
+    return Result::kSuccess;
+  } catch (const std::bad_alloc&) {
+    return Result::kOutOfMemory;
+  } catch (...) {
+    return Result::kBackendError;
+  }
+}
+
+CudaDistancePipeline::CudaDistancePipeline(std::unique_ptr<Impl> impl) noexcept
+    : impl_(std::move(impl)) {}
+
+CudaDistancePipeline::~CudaDistancePipeline() = default;
+
+Result CudaDistancePipeline::step(float frameDeltaTime,
+                                  std::uint32_t* outCompletedSubsteps) noexcept {
+  return impl_->step(frameDeltaTime, outCompletedSubsteps);
+}
+
+Result CudaDistancePipeline::sync() noexcept { return impl_->sync(); }
+
+Result CudaDistancePipeline::download(DistancePipelineSnapshot* outSnapshot) noexcept {
+  return impl_->download(outSnapshot);
+}
+
+std::size_t CudaDistancePipeline::particleCount() const noexcept { return impl_->particleCount(); }
+
+std::size_t CudaDistancePipeline::constraintCount() const noexcept {
+  return impl_->constraintCount();
+}
+
+float CudaDistancePipeline::accumulatedTime() const noexcept { return impl_->accumulatedTime(); }
+
+std::uint64_t CudaDistancePipeline::completedSubstepCount() const noexcept {
+  return impl_->completedSubstepCount();
+}
+
+std::uint64_t CudaDistancePipeline::enqueuedLambdaClearCount() const noexcept {
+  return impl_->enqueuedLambdaClearCount();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::constraintOrder() const noexcept {
+  return impl_->constraintOrder();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::colorOffsets() const noexcept {
+  return impl_->colorOffsets();
+}
+
+}  // namespace apx::compute
