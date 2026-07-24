@@ -123,3 +123,68 @@ apx_add_labeled_gtest(
   determinism/collision_determinism_test.cpp)
 target_include_directories(apx_collision_determinism_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_collision_determinism_tests PRIVATE apx_core)
+
+add_executable(apx_c_api_header_c_test unit/c_api_header_c_test.c)
+target_link_libraries(apx_c_api_header_c_test PRIVATE apx_c_api)
+if(MSVC)
+  target_compile_options(apx_c_api_header_c_test PRIVATE /W4 /WX)
+else()
+  target_compile_options(apx_c_api_header_c_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME c_api.header_c COMMAND apx_c_api_header_c_test)
+set_tests_properties(c_api.header_c PROPERTIES LABELS "unit;abi")
+
+apx_add_gtest(
+  apx_c_api_tests
+  unit/c_api_test.cpp
+  unit/c_api_exception_test.cpp)
+target_link_libraries(apx_c_api_tests PRIVATE apx_c_api)
+if(APX_CUDA_ENABLED)
+  target_compile_definitions(apx_c_api_tests PRIVATE APX_TEST_HAS_CUDA=1)
+else()
+  target_compile_definitions(apx_c_api_tests PRIVATE APX_TEST_HAS_CUDA=0)
+endif()
+
+apx_add_labeled_gtest(
+  apx_c_api_determinism_tests
+  determinism
+  determinism/c_api_determinism_test.cpp)
+target_link_libraries(apx_c_api_determinism_tests PRIVATE apx_c_api)
+if(APX_CUDA_ENABLED)
+  target_compile_definitions(apx_c_api_determinism_tests PRIVATE APX_TEST_HAS_CUDA=1)
+else()
+  target_compile_definitions(apx_c_api_determinism_tests PRIVATE APX_TEST_HAS_CUDA=0)
+endif()
+
+if(APX_CUDA_ENABLED)
+  apx_add_labeled_gtest(
+    apx_c_api_cpu_cuda_tests
+    crosscheck
+    crosscheck/c_api_cpu_cuda_test.cpp)
+  target_link_libraries(apx_c_api_cpu_cuda_tests PRIVATE apx_c_api)
+endif()
+
+if(MSVC)
+  find_program(APX_DUMPBIN_EXECUTABLE NAMES dumpbin REQUIRED)
+  add_test(
+    NAME c_api.exports
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DAPX_LIBRARY=$<TARGET_FILE:apx_c_api>"
+      "-DAPX_EXPORT_TOOL=${APX_DUMPBIN_EXECUTABLE}"
+      "-DAPX_EXPORT_MODE=dumpbin"
+      -P
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_c_api_exports.cmake")
+  set_tests_properties(c_api.exports PROPERTIES LABELS "unit;abi")
+elseif(CMAKE_NM)
+  add_test(
+    NAME c_api.exports
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DAPX_LIBRARY=$<TARGET_FILE:apx_c_api>"
+      "-DAPX_EXPORT_TOOL=${CMAKE_NM}"
+      "-DAPX_EXPORT_MODE=nm"
+      -P
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_c_api_exports.cmake")
+  set_tests_properties(c_api.exports PROPERTIES LABELS "unit;abi")
+endif()
