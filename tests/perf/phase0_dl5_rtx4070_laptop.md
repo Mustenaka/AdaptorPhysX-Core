@@ -1,7 +1,9 @@
 # Phase 0 DL-5 pure-distance baseline
 
-Captured on 2026-07-24 from native core commit
-`4ac739dc0268602ddbf26c1bba282f26dfdc68f0`.
+Captured on 2026-07-24 with:
+
+- Native core commit: `4ac739dc0268602ddbf26c1bba282f26dfdc68f0`
+- Benchmark harness commit: `833ab03760805ba3f6f07ca354cd42c0e12fa091`
 
 ## Workload
 

@@ -3,7 +3,7 @@ param(
     [ValidateSet("cpu", "cuda")]
     [string]$Backend = "cuda",
     [ValidateSet("Debug", "Release")]
-    [string]$Configuration = "Debug",
+    [string]$Configuration = "Release",
     [ValidateSet("14.44", "14.38")]
     [string]$MsvcToolset = "14.44"
 )
