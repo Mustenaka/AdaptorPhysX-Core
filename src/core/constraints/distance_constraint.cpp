@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "core/world.h"
 
@@ -64,8 +65,20 @@ WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constrai
   }
 
   const auto firstConstraintId = static_cast<DistanceConstraintId>(distanceConstraints_.size());
-  distanceConstraints_.appendValidated(constraints, count);
-  distanceConstraintSchedule_.rebuild(distanceConstraints_, particles_.size());
+  if (count == 0) {
+    *outFirstConstraintId = firstConstraintId;
+    return WorldResult::kSuccess;
+  }
+
+  // Build both coupled structures off to the side. A schedule allocation
+  // failure must not leave appended constraints paired with the old schedule.
+  DistanceConstraintSet nextConstraints = distanceConstraints_;
+  nextConstraints.appendValidated(constraints, count);
+  DistanceConstraintSchedule nextSchedule;
+  nextSchedule.rebuild(nextConstraints, particles_.size());
+
+  distanceConstraints_ = std::move(nextConstraints);
+  distanceConstraintSchedule_ = std::move(nextSchedule);
   *outFirstConstraintId = firstConstraintId;
   return WorldResult::kSuccess;
 }
