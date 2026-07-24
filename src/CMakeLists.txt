@@ -7,7 +7,7 @@ target_include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}")
 apx_apply_compiler_policy(apx_core)
 
-add_library(apx_backend_cpu STATIC compute/cpu/cpu_backend_stub.cpp)
+add_library(apx_backend_cpu STATIC compute/cpu/cpu_backend.cpp)
 target_include_directories(apx_backend_cpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(apx_backend_cpu PUBLIC apx_core)
 apx_apply_compiler_policy(apx_backend_cpu)
