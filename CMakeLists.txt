@@ -10,6 +10,11 @@ include(ApxCudaProbe)
 
 apx_probe_cuda()
 
+if(APX_BUILD_TESTS)
+  include(CTest)
+  enable_testing()
+endif()
+
 add_subdirectory(src)
 
 if(APX_BUILD_HOSTS)
@@ -17,8 +22,6 @@ if(APX_BUILD_HOSTS)
 endif()
 
 if(APX_BUILD_TESTS)
-  include(CTest)
-  enable_testing()
   include(ApxDependencies)
   include(ApxTesting)
   apx_configure_test_dependencies()

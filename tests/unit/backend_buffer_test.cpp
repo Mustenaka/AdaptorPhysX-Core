@@ -1,9 +1,9 @@
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-
-#include <gtest/gtest.h>
 
 #include "compute/backend.h"
 
@@ -72,6 +72,29 @@ TEST(BackendBuffer, RejectsInvalidArgumentsHandlesAndRanges) {
   EXPECT_EQ(backend->free(&buffer), Result::kInvalidArgument);
 }
 
+TEST(BackendBuffer, RejectsHandlesOwnedByAnotherBackendInstance) {
+  auto firstBackend = createCpuBackend();
+  auto secondBackend = createCpuBackend();
+  Buffer firstBuffer;
+  Buffer secondBuffer;
+  ASSERT_EQ(firstBackend->allocate(4, BufferUsage::kStorage, &firstBuffer), Result::kSuccess);
+  ASSERT_EQ(secondBackend->allocate(4, BufferUsage::kStorage, &secondBuffer), Result::kSuccess);
+  ASSERT_EQ(firstBuffer.id, secondBuffer.id);
+  ASSERT_NE(firstBuffer.ownerId, secondBuffer.ownerId);
+
+  const std::uint32_t value = 1234;
+  EXPECT_EQ(secondBackend->upload(firstBuffer, 0, &value, sizeof(value)), Result::kInvalidHandle);
+  EXPECT_EQ(secondBackend->download(firstBuffer, 0, nullptr, 0), Result::kInvalidHandle);
+
+  Buffer foreignCopy = firstBuffer;
+  EXPECT_EQ(secondBackend->free(&foreignCopy), Result::kInvalidHandle);
+  EXPECT_TRUE(static_cast<bool>(foreignCopy));
+  EXPECT_EQ(secondBackend->stats().liveBuffers, 1U);
+
+  EXPECT_EQ(firstBackend->free(&firstBuffer), Result::kSuccess);
+  EXPECT_EQ(secondBackend->free(&secondBuffer), Result::kSuccess);
+}
+
 TEST(BackendBuffer, MapsOnlyInteropBuffersAndTracksMapState) {
   auto backend = createCpuBackend();
   Buffer storage;
@@ -85,6 +108,8 @@ TEST(BackendBuffer, MapsOnlyInteropBuffersAndTracksMapState) {
   ASSERT_NE(mapped.data, nullptr);
   EXPECT_EQ(mapped.sizeBytes, 4U);
   EXPECT_EQ(backend->mapForInterop(interop, &mapped), Result::kAlreadyMapped);
+  EXPECT_EQ(backend->free(&interop), Result::kAlreadyMapped);
+  EXPECT_TRUE(static_cast<bool>(interop));
 
   const std::uint32_t value = 5;
   EXPECT_EQ(backend->upload(interop, 0, &value, sizeof(value)), Result::kAlreadyMapped);

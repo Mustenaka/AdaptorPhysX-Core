@@ -1,5 +1,6 @@
 #include "compute/cpu/cpu_backend.h"
 
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -12,16 +13,21 @@ std::unique_ptr<Backend> createCpuBackend() { return std::make_unique<cpu::CpuBa
 }  // namespace apx::compute
 
 namespace apx::compute::cpu {
+namespace {
+
+std::atomic<std::uint64_t> gNextOwnerId{1};
+
+}  // namespace
+
+CpuBackend::CpuBackend() noexcept
+    : ownerId_(gNextOwnerId.fetch_add(1, std::memory_order_relaxed)) {}
 
 BackendStats CpuBackend::stats() const noexcept {
   return BackendStats{allocations_.size(), allocatedBytes_};
 }
 
-Result CpuBackend::allocate(std::size_t sizeBytes,
-                            BufferUsage usage,
-                            Buffer* outBuffer) noexcept {
-  if (outBuffer == nullptr || static_cast<bool>(*outBuffer) || sizeBytes == 0 ||
-      nextId_ == 0) {
+Result CpuBackend::allocate(std::size_t sizeBytes, BufferUsage usage, Buffer* outBuffer) noexcept {
+  if (outBuffer == nullptr || static_cast<bool>(*outBuffer) || sizeBytes == 0 || nextId_ == 0) {
     return Result::kInvalidArgument;
   }
 
@@ -33,7 +39,7 @@ Result CpuBackend::allocate(std::size_t sizeBytes,
     const std::uint64_t id = nextId_++;
     allocations_.emplace(id, std::move(allocation));
     allocatedBytes_ += sizeBytes;
-    *outBuffer = Buffer{id, sizeBytes, BackendKind::kCpu, usage};
+    *outBuffer = Buffer{id, sizeBytes, BackendKind::kCpu, usage, ownerId_};
     return Result::kSuccess;
   } catch (const std::bad_alloc&) {
     return Result::kOutOfMemory;
@@ -47,22 +53,22 @@ Result CpuBackend::free(Buffer* buffer) noexcept {
     return Result::kInvalidArgument;
   }
 
-  auto allocation = allocations_.find(buffer->id);
-  if (buffer->backend != BackendKind::kCpu || allocation == allocations_.end()) {
+  Allocation* allocation = find(*buffer);
+  if (allocation == nullptr) {
     return Result::kInvalidHandle;
   }
+  if (allocation->mapped) {
+    return Result::kAlreadyMapped;
+  }
 
-  allocatedBytes_ -= allocation->second.bytes.size();
-  allocations_.erase(allocation);
+  allocatedBytes_ -= allocation->bytes.size();
+  allocations_.erase(buffer->id);
   *buffer = {};
   return Result::kSuccess;
 }
 
-Result CpuBackend::upload(const Buffer& destination,
-                          std::size_t destinationOffset,
-                          const void* source,
-                          std::size_t sizeBytes,
-                          Stream stream) noexcept {
+Result CpuBackend::upload(const Buffer& destination, std::size_t destinationOffset,
+                          const void* source, std::size_t sizeBytes, Stream stream) noexcept {
   if (!isDefaultStream(stream) || (source == nullptr && sizeBytes != 0)) {
     return Result::kInvalidArgument;
   }
@@ -83,11 +89,8 @@ Result CpuBackend::upload(const Buffer& destination,
   return Result::kSuccess;
 }
 
-Result CpuBackend::download(const Buffer& source,
-                            std::size_t sourceOffset,
-                            void* destination,
-                            std::size_t sizeBytes,
-                            Stream stream) noexcept {
+Result CpuBackend::download(const Buffer& source, std::size_t sourceOffset, void* destination,
+                            std::size_t sizeBytes, Stream stream) noexcept {
   if (!isDefaultStream(stream) || (destination == nullptr && sizeBytes != 0)) {
     return Result::kInvalidArgument;
   }
@@ -108,8 +111,7 @@ Result CpuBackend::download(const Buffer& source,
   return Result::kSuccess;
 }
 
-Result CpuBackend::mapForInterop(const Buffer& buffer,
-                                 MappedBuffer* outMapped,
+Result CpuBackend::mapForInterop(const Buffer& buffer, MappedBuffer* outMapped,
                                  Stream stream) noexcept {
   if (!isDefaultStream(stream) || outMapped == nullptr) {
     return Result::kInvalidArgument;
@@ -173,7 +175,8 @@ Result CpuBackend::sync(Stream stream) noexcept {
 }
 
 CpuBackend::Allocation* CpuBackend::find(const Buffer& buffer) noexcept {
-  if (!static_cast<bool>(buffer) || buffer.backend != BackendKind::kCpu) {
+  if (!static_cast<bool>(buffer) || buffer.backend != BackendKind::kCpu ||
+      buffer.ownerId != ownerId_) {
     return nullptr;
   }
   auto allocation = allocations_.find(buffer.id);
@@ -185,7 +188,8 @@ CpuBackend::Allocation* CpuBackend::find(const Buffer& buffer) noexcept {
 }
 
 const CpuBackend::Allocation* CpuBackend::find(const Buffer& buffer) const noexcept {
-  if (!static_cast<bool>(buffer) || buffer.backend != BackendKind::kCpu) {
+  if (!static_cast<bool>(buffer) || buffer.backend != BackendKind::kCpu ||
+      buffer.ownerId != ownerId_) {
     return nullptr;
   }
   const auto allocation = allocations_.find(buffer.id);
@@ -196,8 +200,7 @@ const CpuBackend::Allocation* CpuBackend::find(const Buffer& buffer) const noexc
   return &allocation->second;
 }
 
-bool CpuBackend::isRangeValid(std::size_t capacity,
-                              std::size_t offset,
+bool CpuBackend::isRangeValid(std::size_t capacity, std::size_t offset,
                               std::size_t sizeBytes) noexcept {
   return offset <= capacity && sizeBytes <= capacity - offset;
 }

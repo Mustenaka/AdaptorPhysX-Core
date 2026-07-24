@@ -5,6 +5,7 @@ option(APX_BUILD_HOSTS "Build standalone host programs" ON)
 option(APX_BUILD_TESTS "Build tests" ON)
 option(APX_WARNINGS_AS_ERRORS "Treat project warnings as errors" ON)
 option(APX_FETCH_TEST_DEPS "Fetch pinned test dependencies when not installed" ON)
+set(APX_GTEST_SOURCE_DIR "" CACHE PATH "Offline GoogleTest source directory")
 
 if(NOT APX_ENABLE_CUDA MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "APX_ENABLE_CUDA must be AUTO, ON, or OFF")

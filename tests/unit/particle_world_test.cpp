@@ -6,6 +6,11 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
+
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 
 #include "core/world.h"
 
@@ -27,6 +32,40 @@ TEST(WorldLifecycle, DefaultAndRepeatedConstructionAreEmpty) {
     EXPECT_EQ(world->config().solverIterations, 8U);
   }
 }
+
+#if defined(_MSC_VER) && defined(_DEBUG)
+TEST(WorldLifecycle, ReleasesPopulatedWorldAllocations) {
+  std::vector<ParticleDesc> descriptors(4096);
+  for (std::size_t index = 0; index < descriptors.size(); ++index) {
+    descriptors[index].position = Vec3{static_cast<float>(index), 2.0F, -3.0F};
+    descriptors[index].velocity = Vec3{1.0F, 0.0F, -1.0F};
+    descriptors[index].invMass = index == 0 ? 0.0F : 1.0F;
+  }
+
+  _CrtMemState before{};
+  _CrtMemState after{};
+  _CrtMemState difference{};
+  _CrtMemCheckpoint(&before);
+
+  WorldResult result = WorldResult::kInvalidArgument;
+  std::size_t populatedSize = 0;
+  {
+    WorldConfig config{};
+    config.initialParticleCapacity = descriptors.size();
+    auto world = std::make_unique<World>(config);
+    ParticleId firstId = std::numeric_limits<ParticleId>::max();
+    result = world->addParticles(descriptors.data(), descriptors.size(), &firstId);
+    populatedSize = world->particles().size();
+  }
+
+  _CrtMemCheckpoint(&after);
+  const int leaked = _CrtMemDifference(&difference, &before, &after);
+
+  EXPECT_EQ(result, WorldResult::kSuccess);
+  EXPECT_EQ(populatedSize, descriptors.size());
+  EXPECT_EQ(leaked, 0);
+}
+#endif
 
 TEST(WorldLifecycle, PreservesValidatedConfigurationAndSupportsMove) {
   WorldConfig config{};

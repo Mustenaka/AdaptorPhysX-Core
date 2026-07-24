@@ -33,6 +33,7 @@ struct Buffer final {
   std::size_t sizeBytes = 0;
   BackendKind backend = BackendKind::kCpu;
   BufferUsage usage = BufferUsage::kStorage;
+  std::uint64_t ownerId = 0;
 
   [[nodiscard]] explicit operator bool() const noexcept { return id != 0; }
 };
@@ -112,25 +113,18 @@ class Backend {
   [[nodiscard]] virtual Stream defaultStream() const noexcept = 0;
   [[nodiscard]] virtual BackendStats stats() const noexcept = 0;
 
-  [[nodiscard]] virtual Result allocate(std::size_t sizeBytes,
-                                        BufferUsage usage,
+  [[nodiscard]] virtual Result allocate(std::size_t sizeBytes, BufferUsage usage,
                                         Buffer* outBuffer) noexcept = 0;
   [[nodiscard]] virtual Result free(Buffer* buffer) noexcept = 0;
-  [[nodiscard]] virtual Result upload(const Buffer& destination,
-                                      std::size_t destinationOffset,
-                                      const void* source,
-                                      std::size_t sizeBytes,
+  [[nodiscard]] virtual Result upload(const Buffer& destination, std::size_t destinationOffset,
+                                      const void* source, std::size_t sizeBytes,
                                       Stream stream = {}) noexcept = 0;
-  [[nodiscard]] virtual Result download(const Buffer& source,
-                                        std::size_t sourceOffset,
-                                        void* destination,
-                                        std::size_t sizeBytes,
+  [[nodiscard]] virtual Result download(const Buffer& source, std::size_t sourceOffset,
+                                        void* destination, std::size_t sizeBytes,
                                         Stream stream = {}) noexcept = 0;
-  [[nodiscard]] virtual Result mapForInterop(const Buffer& buffer,
-                                             MappedBuffer* outMapped,
+  [[nodiscard]] virtual Result mapForInterop(const Buffer& buffer, MappedBuffer* outMapped,
                                              Stream stream = {}) noexcept = 0;
-  [[nodiscard]] virtual Result unmap(const Buffer& buffer,
-                                     Stream stream = {}) noexcept = 0;
+  [[nodiscard]] virtual Result unmap(const Buffer& buffer, Stream stream = {}) noexcept = 0;
   [[nodiscard]] virtual Result dispatch(const DispatchDesc& dispatch) noexcept = 0;
   [[nodiscard]] virtual Result reduce(const ReduceDesc& reduce) noexcept = 0;
   [[nodiscard]] virtual Result sync(Stream stream = {}) noexcept = 0;
