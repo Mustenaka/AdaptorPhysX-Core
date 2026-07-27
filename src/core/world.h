@@ -11,6 +11,7 @@
 #include "core/constraints/cloth_constraint.h"
 #include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
+#include "core/cutting/cut_query.h"
 #include "core/cutting/dual_grid_mapping.h"
 #include "core/math_types.h"
 #include "core/particles.h"
@@ -103,6 +104,7 @@ class World final {
                                                BendConstraintId* outFirstConstraintId);
   [[nodiscard]] WorldResult setRenderVertexBindings(const RenderVertexBindingDesc* bindings,
                                                     std::size_t count);
+  [[nodiscard]] WorldResult cut(const CutQuery& query, CutResult* outResult);
   [[nodiscard]] std::vector<ClothDistanceConstraintId> brokenClothDistanceConstraintIds() const;
 
   // Replaces the complete proxy table after validating the complete input
@@ -162,6 +164,10 @@ class World final {
   float collisionInverseCellWidth_ = 0.0F;
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
+  std::vector<std::uint32_t> cutSplitFlags_;
+  std::uint32_t cutInitialParticleCount_ = 0;
+  std::uint64_t nextCutId_ = 0;
+  bool cutTopologySealed_ = false;
   bool numericallyValid_ = true;
 };
 

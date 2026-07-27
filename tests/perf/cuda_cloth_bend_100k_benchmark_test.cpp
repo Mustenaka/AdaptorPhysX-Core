@@ -201,6 +201,22 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   ASSERT_EQ(source.renderVertexBindings().size(), kRenderBindingCount);
   std::unique_ptr<CudaDistancePipeline> pipeline;
   ASSERT_EQ(CudaDistancePipeline::create(source, &pipeline), Result::kSuccess);
+  const CutQuery cutQuery{
+      {-1.0F, 0.0F, 0.0F},
+      {-1.0F, 5.01F, 0.0F},
+      {1.0F, 0.0F, 0.0F},
+      0.005F,
+  };
+  CutResult cutResult{};
+  const auto cutBegin = std::chrono::steady_clock::now();
+  ASSERT_EQ(pipeline->cut(cutQuery, &cutResult), Result::kSuccess);
+  const auto cutEnd = std::chrono::steady_clock::now();
+  const double cutMilliseconds =
+      std::chrono::duration<double, std::milli>(cutEnd - cutBegin).count();
+  ASSERT_EQ(cutResult.cutId, 0U);
+  ASSERT_EQ(cutResult.cutConstraintCount, 0U);
+  ASSERT_EQ(cutResult.splitParticleCount, 0U);
+  ASSERT_EQ(pipeline->particleCount(), kParticleCount);
   const float frameDeltaTime = kFixedTimeStep * static_cast<float>(kSubstepsPerFrame);
   for (std::uint32_t frame = 0; frame < kWarmupFrameCount; ++frame) {
     ASSERT_EQ(pipeline->step(frameDeltaTime), Result::kSuccess);
@@ -226,11 +242,14 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
       medianMilliseconds <= kMedianGateMilliseconds && p95Milliseconds < kP95GateMilliseconds;
   std::cout << std::fixed << std::setprecision(4)
             << "APX_PERF_JSON {\"schema_version\":1,"
-               "\"benchmark\":\"phase1_dual_grid_cloth_bend_100k\","
+               "\"benchmark\":\"phase1_cut_dual_grid_cloth_bend_100k\","
                "\"configuration\":\"Release\",\"particles\":"
             << kParticleCount << ",\"cloth_constraints\":" << kClothConstraintCount
             << ",\"bend_constraints\":" << kBendConstraintCount
             << ",\"render_bindings\":" << kRenderBindingCount
+            << ",\"cut_event_ms\":" << cutMilliseconds
+            << ",\"cut_constraints\":" << cutResult.cutConstraintCount
+            << ",\"split_particles\":" << cutResult.splitParticleCount
             << ",\"fixed_dt_numerator\":1,\"fixed_dt_denominator\":120"
             << ",\"substeps_per_frame\":" << kSubstepsPerFrame
             << ",\"solver_iterations\":" << kSolverIterationCount
@@ -249,6 +268,7 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   ASSERT_EQ(pipeline->download(&snapshot), Result::kSuccess);
   ASSERT_EQ(snapshot.positions.size(), kParticleCount);
   ASSERT_EQ(snapshot.clothLambdas.size(), kClothConstraintCount);
+  EXPECT_EQ(std::count(snapshot.clothActiveFlags.begin(), snapshot.clothActiveFlags.end(), 0U), 0);
   ASSERT_EQ(snapshot.bendLambdas.size(), kBendConstraintCount);
   ASSERT_EQ(snapshot.renderPositions.size(), kRenderBindingCount);
 #endif

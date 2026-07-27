@@ -16,6 +16,8 @@
 #include "compute/distance_kernel_args.h"
 #include "compute/render_mapping_kernel_args.h"
 #include "compute/tear_kernel_args.h"
+#include "core/constraints/constraint_graph.h"
+#include "core/cutting/cut_query.h"
 #include "core/world.h"
 
 namespace apx::compute {
@@ -64,6 +66,10 @@ class CudaDistancePipeline::Impl final {
 
     config_ = source.config();
     particleCount_ = static_cast<std::uint32_t>(source.particles().size());
+    initialParticleCount_ = particleCount_;
+    particleCapacity_ = particleCount_ <= std::numeric_limits<std::uint32_t>::max() / 2U
+                            ? particleCount_ * 2U
+                            : particleCount_;
     constraintCount_ = static_cast<std::uint32_t>(source.distanceConstraints().size());
     clothConstraintCount_ = static_cast<std::uint32_t>(source.clothDistanceConstraints().size());
     bendConstraintCount_ = static_cast<std::uint32_t>(source.bendConstraints().size());
@@ -75,6 +81,7 @@ class CudaDistancePipeline::Impl final {
     completedSubstepCount_ = source.completedSubstepCount();
 
     try {
+      cutSplitFlags_.resize(initialParticleCount_, 0);
       colorOffsets_.reserve(source.distanceConstraintSchedule().colorCount() + 1);
       constraintOrder_.reserve(source.distanceConstraints().size());
       colorOffsets_.push_back(0);
@@ -114,15 +121,19 @@ class CudaDistancePipeline::Impl final {
       return Result::kInvalidArgument;
     }
 
-    Result result = allocateAndUpload(source.particles().positions(), &positions_);
+    Result result = allocateAndUploadWithCapacity(source.particles().positions(), particleCapacity_,
+                                                  &positions_);
     if (result == Result::kSuccess) {
-      result = allocateAndUpload(source.particles().previousPositions(), &previousPositions_);
+      result = allocateAndUploadWithCapacity(source.particles().previousPositions(),
+                                             particleCapacity_, &previousPositions_);
     }
     if (result == Result::kSuccess) {
-      result = allocateAndUpload(source.particles().velocities(), &velocities_);
+      result = allocateAndUploadWithCapacity(source.particles().velocities(), particleCapacity_,
+                                             &velocities_);
     }
     if (result == Result::kSuccess) {
-      result = allocateAndUpload(source.particles().invMasses(), &inverseMasses_);
+      result = allocateAndUploadWithCapacity(source.particles().invMasses(), particleCapacity_,
+                                             &inverseMasses_);
     }
     if (result == Result::kSuccess) {
       result = allocateAndUpload(source.distanceConstraints().particleAIds(), &particleAIds_);
@@ -258,25 +269,26 @@ class CudaDistancePipeline::Impl final {
       result = allocateAndUpload(source.colliderProxies(), &colliderProxies_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateAndUpload(source.particles().positions(), &collisionScratchPositions_);
+      result = allocateAndUploadWithCapacity(source.particles().positions(), particleCapacity_,
+                                             &collisionScratchPositions_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<std::uint64_t>(particleCount_, &unsortedSpatialKeys_);
+      result = allocateElements<std::uint64_t>(particleCapacity_, &unsortedSpatialKeys_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<SpatialHashValue>(particleCount_, &unsortedSpatialValues_);
+      result = allocateElements<SpatialHashValue>(particleCapacity_, &unsortedSpatialValues_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<std::uint64_t>(particleCount_, &sortedSpatialKeys_);
+      result = allocateElements<std::uint64_t>(particleCapacity_, &sortedSpatialKeys_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<SpatialHashValue>(particleCount_, &sortedSpatialValues_);
+      result = allocateElements<SpatialHashValue>(particleCapacity_, &sortedSpatialValues_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<std::uint32_t>(particleCount_, &pairContactCounts_);
+      result = allocateElements<std::uint32_t>(particleCapacity_, &pairContactCounts_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
-      result = allocateElements<std::uint32_t>(particleCount_, &proxyContactCounts_);
+      result = allocateElements<std::uint32_t>(particleCapacity_, &proxyContactCounts_);
     }
     if (result == Result::kSuccess) {
       result = backend_->allocate(sizeof(std::uint32_t), BufferUsage::kStorage, &numericalStatus_);
@@ -567,6 +579,173 @@ class CudaDistancePipeline::Impl final {
     }
     *outPositions = std::move(positions);
     return Result::kSuccess;
+  }
+
+  [[nodiscard]] Result cut(const CutQuery& query, CutResult* outResult) noexcept {
+    if (outResult == nullptr) {
+      return Result::kInvalidArgument;
+    }
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
+    }
+    if (nextCutId_ > std::numeric_limits<std::uint32_t>::max()) {
+      return Result::kOutOfBounds;
+    }
+    CutQuery canonical;
+    if (!canonicalizeCutQuery(query, &canonical)) {
+      return Result::kInvalidArgument;
+    }
+
+    DistancePipelineSnapshot snapshot;
+    Result result = download(&snapshot);
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    try {
+      RuntimeCutState state;
+      state.positions = std::move(snapshot.positions);
+      state.previousPositions = std::move(snapshot.previousPositions);
+      state.velocities = std::move(snapshot.velocities);
+      state.inverseMasses = std::move(snapshot.inverseMasses);
+      state.clothParticleAIds = std::move(snapshot.clothParticleAIds);
+      state.clothParticleBIds = std::move(snapshot.clothParticleBIds);
+      state.clothActiveFlags = std::move(snapshot.clothActiveFlags);
+      state.bendOppositeAIds = std::move(snapshot.bendOppositeAIds);
+      state.bendOppositeBIds = std::move(snapshot.bendOppositeBIds);
+      state.bendEdgeAIds = std::move(snapshot.bendEdgeAIds);
+      state.bendEdgeBIds = std::move(snapshot.bendEdgeBIds);
+      state.renderParticleAIds = std::move(snapshot.renderParticleAIds);
+      state.renderParticleBIds = std::move(snapshot.renderParticleBIds);
+      state.renderParticleCIds = std::move(snapshot.renderParticleCIds);
+      state.splitFlags = cutSplitFlags_;
+      state.initialParticleCount = initialParticleCount_;
+
+      CutResult cutResult;
+      const CutApplyResult applyResult =
+          applyCutQuery(canonical, static_cast<std::uint32_t>(nextCutId_), &state, &cutResult);
+      switch (applyResult) {
+        case CutApplyResult::kInvalidArgument:
+          return Result::kInvalidArgument;
+        case CutApplyResult::kCapacityExceeded:
+          return Result::kOutOfBounds;
+        case CutApplyResult::kNumericalFailure:
+          return setTerminal(Result::kNumericalFailure);
+        case CutApplyResult::kSuccess:
+          break;
+      }
+      if (state.positions.size() > particleCapacity_) {
+        return Result::kOutOfBounds;
+      }
+
+      std::vector<std::vector<ParticleId>> clothParticipants(state.clothParticleAIds.size());
+      for (std::size_t index = 0; index < clothParticipants.size(); ++index) {
+        clothParticipants[index] = {
+            state.clothParticleAIds[index],
+            state.clothParticleBIds[index],
+        };
+      }
+      ConstraintSchedule clothSchedule;
+      clothSchedule.rebuild(clothParticipants, state.positions.size());
+      std::vector<std::uint32_t> nextClothOrder;
+      std::vector<std::uint32_t> nextClothOffsets;
+      nextClothOrder.reserve(clothConstraintCount_);
+      nextClothOffsets.reserve(clothSchedule.colorCount() + 1);
+      nextClothOffsets.push_back(0);
+      for (const ConstraintColorGroup& colorGroup : clothSchedule.colorGroups()) {
+        nextClothOrder.insert(nextClothOrder.end(), colorGroup.begin(), colorGroup.end());
+        nextClothOffsets.push_back(static_cast<std::uint32_t>(nextClothOrder.size()));
+      }
+
+      std::vector<std::vector<ParticleId>> bendParticipants(state.bendOppositeAIds.size());
+      for (std::size_t index = 0; index < bendParticipants.size(); ++index) {
+        bendParticipants[index] = {
+            state.bendOppositeAIds[index],
+            state.bendOppositeBIds[index],
+            state.bendEdgeAIds[index],
+            state.bendEdgeBIds[index],
+        };
+      }
+      ConstraintSchedule bendSchedule;
+      bendSchedule.rebuild(bendParticipants, state.positions.size());
+      std::vector<std::uint32_t> nextBendOrder;
+      std::vector<std::uint32_t> nextBendOffsets;
+      nextBendOrder.reserve(bendConstraintCount_);
+      nextBendOffsets.reserve(bendSchedule.colorCount() + 1);
+      nextBendOffsets.push_back(0);
+      for (const ConstraintColorGroup& colorGroup : bendSchedule.colorGroups()) {
+        nextBendOrder.insert(nextBendOrder.end(), colorGroup.begin(), colorGroup.end());
+        nextBendOffsets.push_back(static_cast<std::uint32_t>(nextBendOrder.size()));
+      }
+      if (nextClothOrder.size() != clothConstraintCount_ ||
+          nextBendOrder.size() != bendConstraintCount_) {
+        return setTerminal(Result::kBackendError);
+      }
+
+      result = uploadVector(positions_, state.positions);
+      if (result == Result::kSuccess) {
+        result = uploadVector(previousPositions_, state.previousPositions);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(velocities_, state.velocities);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(inverseMasses_, state.inverseMasses);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(clothParticleAIds_, state.clothParticleAIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(clothParticleBIds_, state.clothParticleBIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(clothActiveFlags_, state.clothActiveFlags);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(clothConstraintOrderBuffer_, nextClothOrder);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(bendOppositeAIds_, state.bendOppositeAIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(bendOppositeBIds_, state.bendOppositeBIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(bendEdgeAIds_, state.bendEdgeAIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(bendEdgeBIds_, state.bendEdgeBIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(bendConstraintOrderBuffer_, nextBendOrder);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(renderParticleAIds_, state.renderParticleAIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(renderParticleBIds_, state.renderParticleBIds);
+      }
+      if (result == Result::kSuccess) {
+        result = uploadVector(renderParticleCIds_, state.renderParticleCIds);
+      }
+      if (result != Result::kSuccess) {
+        return setTerminal(result);
+      }
+
+      particleCount_ = static_cast<std::uint32_t>(state.positions.size());
+      clothConstraintOrder_ = std::move(nextClothOrder);
+      clothColorOffsets_ = std::move(nextClothOffsets);
+      bendConstraintOrder_ = std::move(nextBendOrder);
+      bendColorOffsets_ = std::move(nextBendOffsets);
+      cutSplitFlags_ = std::move(state.splitFlags);
+      ++nextCutId_;
+      *outResult = cutResult;
+      return Result::kSuccess;
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return setTerminal(Result::kBackendError);
+    }
   }
 
   [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies,
@@ -953,6 +1132,42 @@ class CudaDistancePipeline::Impl final {
   }
 
   template <typename Element>
+  [[nodiscard]] Result allocateAndUploadWithCapacity(const std::vector<Element>& source,
+                                                     std::uint32_t capacity,
+                                                     Buffer* outBuffer) noexcept {
+    if (capacity == 0) {
+      return source.empty() ? Result::kSuccess : Result::kOutOfBounds;
+    }
+    if (source.size() > capacity ||
+        capacity > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
+      return Result::kOutOfBounds;
+    }
+    Result result = backend_->allocate(static_cast<std::size_t>(capacity) * sizeof(Element),
+                                       BufferUsage::kStorage, outBuffer);
+    if (result == Result::kSuccess && !source.empty()) {
+      result = backend_->upload(*outBuffer, 0, source.data(), source.size() * sizeof(Element));
+      if (result != Result::kSuccess) {
+        const Result uploadResult = result;
+        const Result rollbackResult = backend_->free(outBuffer);
+        if (rollbackResult != Result::kSuccess) {
+          return setTerminal(rollbackResult);
+        }
+        return setTerminal(uploadResult);
+      }
+    }
+    return result;
+  }
+
+  template <typename Element>
+  [[nodiscard]] Result uploadVector(const Buffer& destination,
+                                    const std::vector<Element>& source) noexcept {
+    if (source.empty()) {
+      return Result::kSuccess;
+    }
+    return backend_->upload(destination, 0, source.data(), source.size() * sizeof(Element));
+  }
+
+  template <typename Element>
   [[nodiscard]] Result allocateElements(std::uint32_t elementCount, Buffer* outBuffer) noexcept {
     if (elementCount == 0 ||
         elementCount > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
@@ -1266,7 +1481,10 @@ class CudaDistancePipeline::Impl final {
   std::vector<std::uint32_t> clothColorOffsets_;
   std::vector<std::uint32_t> bendConstraintOrder_;
   std::vector<std::uint32_t> bendColorOffsets_;
+  std::vector<std::uint32_t> cutSplitFlags_;
   std::uint32_t particleCount_ = 0;
+  std::uint32_t initialParticleCount_ = 0;
+  std::uint32_t particleCapacity_ = 0;
   std::uint32_t constraintCount_ = 0;
   std::uint32_t clothConstraintCount_ = 0;
   std::uint32_t bendConstraintCount_ = 0;
@@ -1277,6 +1495,7 @@ class CudaDistancePipeline::Impl final {
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   std::uint64_t enqueuedLambdaClearCount_ = 0;
+  std::uint64_t nextCutId_ = 0;
   Result terminalResult_ = Result::kSuccess;
 };
 
@@ -1319,6 +1538,10 @@ Result CudaDistancePipeline::download(DistancePipelineSnapshot* outSnapshot) noe
 
 Result CudaDistancePipeline::downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept {
   return impl_->downloadRenderPositions(outPositions);
+}
+
+Result CudaDistancePipeline::cut(const CutQuery& query, CutResult* outResult) noexcept {
+  return impl_->cut(query, outResult);
 }
 
 Result CudaDistancePipeline::setColliderProxies(const ColliderProxy* proxies,

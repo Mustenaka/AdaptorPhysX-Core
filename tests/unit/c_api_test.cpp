@@ -215,6 +215,81 @@ void expectRenderMappingQueryContract(ApxBackendKind backend) {
   EXPECT_EQ(apxSetRenderVertexBindings(world.handle, bindings.data(), 2), APX_RESULT_INVALID_STATE);
 }
 
+void expectCutQueryContract(ApxBackendKind backend) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = backend;
+  desc.fixedTimeStep = 1.0F / 120.0F;
+  desc.solverIterations = 4;
+  desc.gravity = {};
+
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 5> particles{{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{0.125F, 0.0F, 0.0F}, 1.0F},
+      {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{0.25F, 0.0F, 0.0F}, 1.0F},
+      {ApxVec3{-1.0F, 0.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{0.0F, 1.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{0.0F, -1.0F, 0.0F}, ApxVec3{}, 0.0F},
+  }};
+  std::uint32_t firstParticle = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles.data(),
+                            static_cast<std::uint32_t>(particles.size()), &firstParticle),
+            APX_RESULT_SUCCESS);
+  const std::array<ApxClothDistanceConstraintDesc, 4> constraints{{
+      {0, 1, 1.0F, 0.0F, 100.0F, APX_CLOTH_DIRECTION_WARP},
+      {0, 2, 1.0F, 0.0F, 100.0F, APX_CLOTH_DIRECTION_WARP},
+      {0, 3, 1.0F, 0.0F, 100.0F, APX_CLOTH_DIRECTION_WEFT},
+      {0, 4, 1.0F, 0.0F, 100.0F, APX_CLOTH_DIRECTION_WEFT},
+  }};
+  std::uint32_t firstConstraint = UINT32_MAX;
+  ASSERT_EQ(apxAddClothDistanceConstraints(world.handle, constraints.data(),
+                                           static_cast<std::uint32_t>(constraints.size()),
+                                           &firstConstraint),
+            APX_RESULT_SUCCESS);
+
+  const ApxCutQuery query{
+      ApxVec3{0.0F, -2.0F, 0.0F},
+      ApxVec3{0.0F, 2.0F, 0.0F},
+      ApxVec3{2.0F, 0.0F, 0.0F},
+      0.1F,
+  };
+  ApxCutResult result{77, 88, 99, 111};
+  EXPECT_EQ(apxCut(world.handle, &query, &result), APX_RESULT_INVALID_STATE);
+  EXPECT_EQ(result.cutId, 77U);
+  ASSERT_EQ(apxStep(world.handle, desc.fixedTimeStep * 0.5F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxCut(world.handle, &query, &result), APX_RESULT_SUCCESS);
+  EXPECT_EQ(result.cutId, 0U);
+  EXPECT_EQ(result.cutConstraintCount, 2U);
+  EXPECT_EQ(result.splitParticleCount, 1U);
+  EXPECT_EQ(result.firstSplitParticleId, 5U);
+
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  EXPECT_EQ(view.elementCount, 6U);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+  std::array<std::uint32_t, 4> broken{99, 99, 99, 99};
+  std::uint32_t brokenCount = UINT32_MAX;
+  ASSERT_EQ(
+      apxGetBrokenClothDistanceConstraintIds(
+          world.handle, broken.data(), static_cast<std::uint32_t>(broken.size()), &brokenCount),
+      APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 2U);
+  EXPECT_EQ(broken[0], 2U);
+  EXPECT_EQ(broken[1], 3U);
+
+  const ApxCutQuery invalid{
+      ApxVec3{},
+      ApxVec3{},
+      ApxVec3{1.0F, 0.0F, 0.0F},
+      0.0F,
+  };
+  result = ApxCutResult{77, 88, 99, 111};
+  EXPECT_EQ(apxCut(world.handle, &invalid, &result), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(result.cutId, 77U);
+  EXPECT_EQ(apxCut(world.handle, nullptr, &result), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(apxCut(world.handle, &query, nullptr), APX_RESULT_INVALID_ARGUMENT);
+}
+
 TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   std::uint32_t major = UINT32_MAX;
   std::uint32_t minor = UINT32_MAX;
@@ -222,7 +297,7 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
   EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
-  EXPECT_EQ(APX_ABI_VERSION_MINOR, 2U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 3U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -417,6 +492,16 @@ TEST(CApiDualGridMapping, CpuQueryIsStableAndCapacityChecked) {
 #if APX_TEST_HAS_CUDA
 TEST(CApiDualGridMapping, CudaQueryIsStableAndCapacityChecked) {
   expectRenderMappingQueryContract(APX_BACKEND_CUDA);
+}
+#endif
+
+TEST(CApiCut, CpuAppliesAtBoundaryAndReportsStableTopologyResult) {
+  expectCutQueryContract(APX_BACKEND_CPU);
+}
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiCut, CudaAppliesAtBoundaryAndReportsStableTopologyResult) {
+  expectCutQueryContract(APX_BACKEND_CUDA);
 }
 #endif
 

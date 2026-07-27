@@ -21,11 +21,11 @@ class ConstraintSchedule final {
     return colorGroups_;
   }
 
- private:
-  friend class World;
-
+  // Deterministic stable-greedy rebuild used by World construction and the
+  // synchronized runtime-cut topology boundary.
   void rebuild(const std::vector<std::vector<ParticleId>>& participants, std::size_t particleCount);
 
+ private:
   std::vector<ConstraintColorGroup> colorGroups_;
 };
 
