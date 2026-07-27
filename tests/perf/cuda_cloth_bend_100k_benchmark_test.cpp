@@ -23,6 +23,7 @@ constexpr std::uint32_t kHeight = 250;
 constexpr std::uint32_t kWarmupFrameCount = 120;
 constexpr std::uint32_t kSampleFrameCount = 600;
 constexpr std::uint32_t kBrokenIdQuerySampleCount = 21;
+constexpr std::uint32_t kRenderReadbackSampleCount = 21;
 constexpr std::uint32_t kSubstepsPerFrame = 2;
 constexpr std::uint32_t kSolverIterationCount = 8;
 constexpr float kFixedTimeStep = 1.0F / 120.0F;
@@ -31,6 +32,8 @@ constexpr double kMedianGateMilliseconds = 8.0;
 constexpr double kP95GateMilliseconds = 16.667;
 constexpr std::size_t kParticleCount = static_cast<std::size_t>(kWidth) * kHeight;
 constexpr std::size_t kRenderBindingCount = kParticleCount;
+constexpr std::size_t kRenderTriangleCount =
+    static_cast<std::size_t>(kHeight - 1) * (kWidth - 1) * 2U;
 constexpr std::size_t kWarpCount = static_cast<std::size_t>(kHeight) * (kWidth - 1);
 constexpr std::size_t kWeftCount = static_cast<std::size_t>(kHeight - 1) * kWidth;
 constexpr std::size_t kShearCount = static_cast<std::size_t>(kHeight - 1) * (kWidth - 1);
@@ -45,6 +48,7 @@ static_assert(kWeftCount == 99600);
 static_assert(kShearCount == 99351);
 static_assert(kClothConstraintCount == 298701);
 static_assert(kBendConstraintCount == 297405);
+static_assert(kRenderTriangleCount == 198702);
 
 [[nodiscard]] float distance(const std::vector<ParticleDesc>& particles, ParticleId left,
                              ParticleId right) {
@@ -172,13 +176,29 @@ static_assert(kBendConstraintCount == 297405);
        ++stableId) {
     const std::uint32_t sourceRow = stableId / kWidth;
     const std::uint32_t sourceColumn = stableId % kWidth;
-    const std::uint32_t cellRow = std::min(sourceRow, kHeight - 2);
-    const std::uint32_t cellColumn = std::min(sourceColumn, kWidth - 2);
-    const ParticleId topLeft = cellRow * kWidth + cellColumn;
-    renderBindings.push_back({topLeft, topLeft + 1, topLeft + kWidth, 2.0F, 3.0F, 5.0F});
+    const ParticleId horizontalNeighbor =
+        sourceColumn + 1U < kWidth ? stableId + 1U : stableId - 1U;
+    const ParticleId verticalNeighbor =
+        sourceRow + 1U < kHeight ? stableId + kWidth : stableId - kWidth;
+    renderBindings.push_back({stableId, horizontalNeighbor, verticalNeighbor, 1.0F, 0.0F, 0.0F});
   }
   if (renderBindings.size() != kRenderBindingCount ||
       world.setRenderVertexBindings(renderBindings.data(), renderBindings.size()) !=
+          WorldResult::kSuccess) {
+    return World{};
+  }
+  std::vector<RenderVertexId> renderTriangles;
+  renderTriangles.reserve(kRenderTriangleCount * 3U);
+  for (std::uint32_t row = 0; row + 1U < kHeight; ++row) {
+    for (std::uint32_t column = 0; column + 1U < kWidth; ++column) {
+      const RenderVertexId topLeft = row * kWidth + column;
+      renderTriangles.insert(renderTriangles.end(),
+                             {topLeft, topLeft + kWidth + 1U, topLeft + 1U, topLeft,
+                              topLeft + kWidth, topLeft + kWidth + 1U});
+    }
+  }
+  if (renderTriangles.size() != kRenderTriangleCount * 3U ||
+      world.setRenderTriangles(renderTriangles.data(), kRenderTriangleCount) !=
           WorldResult::kSuccess) {
     return World{};
   }
@@ -200,6 +220,7 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   ASSERT_EQ(source.clothDistanceConstraints().size(), kClothConstraintCount);
   ASSERT_EQ(source.bendConstraints().size(), kBendConstraintCount);
   ASSERT_EQ(source.renderVertexBindings().size(), kRenderBindingCount);
+  ASSERT_EQ(source.renderTriangles().triangleCount(), kRenderTriangleCount);
   std::unique_ptr<CudaDistancePipeline> pipeline;
   ASSERT_EQ(CudaDistancePipeline::create(source, &pipeline), Result::kSuccess);
   const CutQuery cutQuery{
@@ -248,6 +269,7 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
             << kParticleCount << ",\"cloth_constraints\":" << kClothConstraintCount
             << ",\"bend_constraints\":" << kBendConstraintCount
             << ",\"render_bindings\":" << kRenderBindingCount
+            << ",\"render_triangles\":" << kRenderTriangleCount
             << ",\"cut_event_ms\":" << cutMilliseconds
             << ",\"cut_constraints\":" << cutResult.cutConstraintCount
             << ",\"split_particles\":" << cutResult.splitParticleCount
@@ -295,6 +317,33 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
                "\"median_ms\":"
             << brokenIdQueryMedianMilliseconds << "}\n";
 
+  std::vector<double> renderReadbackSamples;
+  renderReadbackSamples.reserve(kRenderReadbackSampleCount);
+  for (std::uint32_t sample = 0; sample < kRenderReadbackSampleCount; ++sample) {
+    std::vector<Vec3> renderPositions;
+    std::vector<Vec3> renderNormals;
+    const auto begin = std::chrono::steady_clock::now();
+    const Result positionResult = pipeline->downloadRenderPositions(&renderPositions);
+    const Result normalResult = pipeline->downloadRenderNormals(&renderNormals);
+    const auto end = std::chrono::steady_clock::now();
+    ASSERT_EQ(positionResult, Result::kSuccess);
+    ASSERT_EQ(normalResult, Result::kSuccess);
+    ASSERT_EQ(renderPositions.size(), kRenderBindingCount);
+    ASSERT_EQ(renderNormals.size(), kRenderBindingCount);
+    renderReadbackSamples.push_back(std::chrono::duration<double, std::milli>(end - begin).count());
+  }
+  std::sort(renderReadbackSamples.begin(), renderReadbackSamples.end());
+  const double renderReadbackMedianMilliseconds =
+      renderReadbackSamples[kRenderReadbackSampleCount / 2U];
+  std::cout << std::fixed << std::setprecision(4)
+            << "APX_QUERY_PERF_JSON {\"schema_version\":1,"
+               "\"query\":\"render_positions_and_normals\","
+               "\"render_vertices\":"
+            << kRenderBindingCount << ",\"bytes\":" << kRenderBindingCount * sizeof(Vec3) * 2U
+            << ",\"samples\":" << kRenderReadbackSampleCount
+            << ",\"timing_scope\":\"two_sync+two_downloads\",\"median_ms\":"
+            << renderReadbackMedianMilliseconds << "}\n";
+
   DistancePipelineSnapshot snapshot;
   ASSERT_EQ(pipeline->download(&snapshot), Result::kSuccess);
   ASSERT_EQ(snapshot.positions.size(), kParticleCount);
@@ -302,6 +351,8 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   EXPECT_EQ(std::count(snapshot.clothActiveFlags.begin(), snapshot.clothActiveFlags.end(), 0U), 0);
   ASSERT_EQ(snapshot.bendLambdas.size(), kBendConstraintCount);
   ASSERT_EQ(snapshot.renderPositions.size(), kRenderBindingCount);
+  ASSERT_EQ(snapshot.renderNormals.size(), kRenderBindingCount);
+  ASSERT_EQ(snapshot.renderTriangleVertexIds.size(), kRenderTriangleCount * 3U);
 #endif
 }
 

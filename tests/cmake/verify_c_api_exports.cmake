@@ -56,15 +56,19 @@ set(
   apxAddClothDistanceConstraints
   apxAddDistanceConstraints
   apxAddParticles
+  apxBindRenderVertices
   apxCreateWorld
   apxCut
   apxDestroyWorld
   apxGetAbiVersion
   apxGetBrokenClothDistanceConstraintIds
+  apxGetRenderVertexBindings
+  apxGetRenderVertexNormals
   apxGetRenderVertexPositions
   apxMapParticleBuffer
   apxSetColliderProxies
   apxSetRenderVertexBindings
+  apxSetRenderTriangles
   apxStep
   apxUnmapParticleBuffer)
 list(SORT expected)

@@ -50,4 +50,27 @@ class RenderVertexBindingSet final {
   std::vector<float> weightsC_;
 };
 
+class RenderTriangleSet final {
+ public:
+  [[nodiscard]] std::size_t triangleCount() const noexcept {
+    return triangleVertexIds_.size() / 3U;
+  }
+  [[nodiscard]] const std::vector<RenderVertexId>& triangleVertexIds() const noexcept {
+    return triangleVertexIds_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& vertexTriangleOffsets() const noexcept {
+    return vertexTriangleOffsets_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& vertexTriangleIds() const noexcept {
+    return vertexTriangleIds_;
+  }
+
+ private:
+  friend class World;
+
+  std::vector<RenderVertexId> triangleVertexIds_;
+  std::vector<std::uint32_t> vertexTriangleOffsets_;
+  std::vector<std::uint32_t> vertexTriangleIds_;
+};
+
 }  // namespace apx

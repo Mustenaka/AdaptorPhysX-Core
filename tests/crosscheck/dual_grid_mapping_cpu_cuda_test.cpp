@@ -46,6 +46,8 @@ namespace {
     EXPECT_GE((binding.weightA + binding.weightB) + binding.weightC, 4.0F);
   }
   EXPECT_EQ(world.setRenderVertexBindings(bindings.data(), bindings.size()), WorldResult::kSuccess);
+  const std::array<RenderVertexId, 6> triangles{{0, 1, 2, 0, 2, 3}};
+  EXPECT_EQ(world.setRenderTriangles(triangles.data(), 2), WorldResult::kSuccess);
   return world;
 }
 
@@ -61,7 +63,11 @@ void expectMappingMatches(const DistancePipelineSnapshot& gpu, const World& cpu,
   EXPECT_EQ(gpu.renderWeightsA, cpu.renderVertexBindings().weightsA());
   EXPECT_EQ(gpu.renderWeightsB, cpu.renderVertexBindings().weightsB());
   EXPECT_EQ(gpu.renderWeightsC, cpu.renderVertexBindings().weightsC());
+  EXPECT_EQ(gpu.renderTriangleVertexIds, cpu.renderTriangles().triangleVertexIds());
+  EXPECT_EQ(gpu.renderVertexTriangleOffsets, cpu.renderTriangles().vertexTriangleOffsets());
+  EXPECT_EQ(gpu.renderVertexTriangleIds, cpu.renderTriangles().vertexTriangleIds());
   ASSERT_EQ(gpu.renderPositions.size(), cpu.renderVertexPositions().size());
+  ASSERT_EQ(gpu.renderNormals.size(), cpu.renderVertexNormals().size());
   for (std::size_t index = 0; index < gpu.renderPositions.size(); ++index) {
     expectScalarWithin(gpu.renderPositions[index].x, cpu.renderVertexPositions()[index].x,
                        tolerance);
@@ -69,6 +75,9 @@ void expectMappingMatches(const DistancePipelineSnapshot& gpu, const World& cpu,
                        tolerance);
     expectScalarWithin(gpu.renderPositions[index].z, cpu.renderVertexPositions()[index].z,
                        tolerance);
+    expectScalarWithin(gpu.renderNormals[index].x, cpu.renderVertexNormals()[index].x, tolerance);
+    expectScalarWithin(gpu.renderNormals[index].y, cpu.renderVertexNormals()[index].y, tolerance);
+    expectScalarWithin(gpu.renderNormals[index].z, cpu.renderVertexNormals()[index].z, tolerance);
   }
 }
 
@@ -77,6 +86,10 @@ TEST(DualGridMappingCpuCudaCrosscheck, MatchesStepOneAndSixtyFramesWithExactBind
   World cudaSource = makeWorld();
   std::unique_ptr<CudaDistancePipeline> gpu;
   ASSERT_EQ(CudaDistancePipeline::create(cudaSource, &gpu), Result::kSuccess);
+  const RenderOutputBuffers outputBuffers = gpu->renderOutputBuffers();
+  EXPECT_TRUE(static_cast<bool>(outputBuffers.positions));
+  EXPECT_TRUE(static_cast<bool>(outputBuffers.normals));
+  EXPECT_EQ(outputBuffers.vertexCount, 4U);
 
   ASSERT_EQ(cpu.step(1.0F / 120.0F), WorldResult::kSuccess);
   ASSERT_EQ(gpu->step(1.0F / 120.0F), Result::kSuccess);

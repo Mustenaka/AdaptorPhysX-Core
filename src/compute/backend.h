@@ -39,6 +39,12 @@ struct Buffer final {
   [[nodiscard]] explicit operator bool() const noexcept { return id != 0; }
 };
 
+struct RenderOutputBuffers final {
+  Buffer positions{};
+  Buffer normals{};
+  std::size_t vertexCount = 0;
+};
+
 struct MappedBuffer final {
   void* data = nullptr;
   std::size_t sizeBytes = 0;
@@ -69,6 +75,7 @@ enum class KernelId : std::uint16_t {
   kWriteCollisionContacts,
   kClassifyClothTears,
   kEvaluateRenderBindings,
+  kRebuildRenderNormals,
 };
 
 struct KernelArg final {

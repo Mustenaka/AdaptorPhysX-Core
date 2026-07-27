@@ -546,6 +546,86 @@ apxSetRenderVertexBindings(ApxWorldHandle world, const ApxRenderVertexBindingDes
   });
 }
 
+extern "C" APX_API ApxResult APX_CALL apxBindRenderVertices(
+    ApxWorldHandle world, const ApxVec3* renderRestPositions, std::uint32_t renderVertexCount,
+    const std::uint32_t* simulationTriangleParticleIds,
+    std::uint32_t simulationTriangleCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if ((renderRestPositions == nullptr && renderVertexCount != 0) ||
+        (simulationTriangleParticleIds == nullptr && simulationTriangleCount != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    std::vector<apx::Vec3> positions;
+    positions.reserve(renderVertexCount);
+    for (std::uint32_t index = 0; index < renderVertexCount; ++index) {
+      positions.push_back(toCore(renderRestPositions[index]));
+    }
+    result = mapWorldResult(world->stagingOrCpuWorld->bindRenderVertices(
+        positions.empty() ? nullptr : positions.data(), positions.size(),
+        simulationTriangleParticleIds, simulationTriangleCount));
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxGetRenderVertexBindings(ApxWorldHandle world, ApxRenderVertexBindingDesc* outBindings,
+                           std::uint32_t capacity, std::uint32_t* outCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    const ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (outCount == nullptr || (outBindings == nullptr && capacity != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    const apx::RenderVertexBindingSet& bindings = world->stagingOrCpuWorld->renderVertexBindings();
+    const auto requiredCount = static_cast<std::uint32_t>(bindings.size());
+    if (outBindings == nullptr && capacity == 0) {
+      *outCount = requiredCount;
+      return APX_RESULT_SUCCESS;
+    }
+    if (capacity < requiredCount) {
+      *outCount = requiredCount;
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    }
+    for (std::uint32_t index = 0; index < requiredCount; ++index) {
+      outBindings[index] =
+          ApxRenderVertexBindingDesc{bindings.particleAIds()[index], bindings.particleBIds()[index],
+                                     bindings.particleCIds()[index], bindings.weightsA()[index],
+                                     bindings.weightsB()[index],     bindings.weightsC()[index]};
+    }
+    *outCount = requiredCount;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxSetRenderTriangles(ApxWorldHandle world, const std::uint32_t* triangleVertexIds,
+                      std::uint32_t triangleCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (triangleVertexIds == nullptr && triangleCount != 0) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    result = mapWorldResult(
+        world->stagingOrCpuWorld->setRenderTriangles(triangleVertexIds, triangleCount));
+    return commitResult(world, result);
+  });
+}
+
 extern "C" APX_API ApxResult APX_CALL
 apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::uint32_t capacity,
                             std::uint32_t* outCount) APX_NOEXCEPT {
@@ -581,6 +661,7 @@ apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::ui
     std::vector<apx::Vec3> positions;
 #if APX_HAS_CUDA
     if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      // TODO(phase4-zerocopy): expose backend buffers to Unity GraphicsBuffer interop.
       result = mapComputeResult(world->cudaPipeline->downloadRenderPositions(&positions));
       if (result != APX_RESULT_SUCCESS) {
         return commitResult(world, result);
@@ -592,6 +673,53 @@ apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::ui
     }
     for (std::size_t index = 0; index < positions.size(); ++index) {
       outPositions[index] = ApxVec3{positions[index].x, positions[index].y, positions[index].z};
+    }
+    *outCount = requiredCount;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxGetRenderVertexNormals(ApxWorldHandle world, ApxVec3* outNormals, std::uint32_t capacity,
+                          std::uint32_t* outCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (outCount == nullptr || (outNormals == nullptr && capacity != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    std::size_t requiredSize = world->stagingOrCpuWorld->renderVertexNormals().size();
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      requiredSize = world->cudaPipeline->renderVertexCount();
+    }
+#endif
+    const auto requiredCount = static_cast<std::uint32_t>(requiredSize);
+    if (outNormals == nullptr && capacity == 0) {
+      *outCount = requiredCount;
+      return APX_RESULT_SUCCESS;
+    }
+    if (capacity < requiredCount) {
+      *outCount = requiredCount;
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    }
+    std::vector<apx::Vec3> normals;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      // TODO(phase4-zerocopy): one blocking GPU readback remains in the Phase 1 fallback.
+      result = mapComputeResult(world->cudaPipeline->downloadRenderNormals(&normals));
+      if (result != APX_RESULT_SUCCESS) {
+        return commitResult(world, result);
+      }
+    } else
+#endif
+    {
+      normals = world->stagingOrCpuWorld->renderVertexNormals();
+    }
+    for (std::size_t index = 0; index < normals.size(); ++index) {
+      outNormals[index] = ApxVec3{normals[index].x, normals[index].y, normals[index].z};
     }
     *outCount = requiredCount;
     return APX_RESULT_SUCCESS;

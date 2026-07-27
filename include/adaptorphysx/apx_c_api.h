@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(3)
+#define APX_ABI_VERSION_MINOR UINT32_C(4)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -216,9 +216,36 @@ APX_API ApxResult APX_CALL apxSetRenderVertexBindings(ApxWorldHandle world,
                                                       const ApxRenderVertexBindingDesc* bindings,
                                                       uint32_t count) APX_NOEXCEPT;
 
+/*
+ * Deterministically binds each render rest vertex to the closest simulation
+ * triangle.
+ * Triangle particle IDs are a flattened triangleCount*3 array in
+ * stable caller order; exact
+ * distance ties retain the smaller triangle ID.
+ */
+APX_API ApxResult APX_CALL apxBindRenderVertices(ApxWorldHandle world,
+                                                 const ApxVec3* renderRestPositions,
+                                                 uint32_t renderVertexCount,
+                                                 const uint32_t* simulationTriangleParticleIds,
+                                                 uint32_t simulationTriangleCount) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxGetRenderVertexBindings(ApxWorldHandle world,
+                                                      ApxRenderVertexBindingDesc* outBindings,
+                                                      uint32_t capacity,
+                                                      uint32_t* outCount) APX_NOEXCEPT;
+
+/* Flattened triangleCount*3 stable render vertex IDs. */
+APX_API ApxResult APX_CALL apxSetRenderTriangles(ApxWorldHandle world,
+                                                 const uint32_t* triangleVertexIds,
+                                                 uint32_t triangleCount) APX_NOEXCEPT;
+
 APX_API ApxResult APX_CALL apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions,
                                                        uint32_t capacity,
                                                        uint32_t* outCount) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxGetRenderVertexNormals(ApxWorldHandle world, ApxVec3* outNormals,
+                                                     uint32_t capacity,
+                                                     uint32_t* outCount) APX_NOEXCEPT;
 
 /*
  * Applies one swept-segment cut at a synchronized fixed-substep boundary.
