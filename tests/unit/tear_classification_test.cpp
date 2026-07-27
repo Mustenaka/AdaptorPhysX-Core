@@ -45,6 +45,7 @@ TEST(TearClassification, EqualityBreaksAndQueryIsStableNonConsuming) {
   ASSERT_EQ(world.addClothDistanceConstraints(&constraint, 1, &first), WorldResult::kSuccess);
   ASSERT_EQ(world.step(1.0F), WorldResult::kSuccess);
 
+  EXPECT_EQ(world.completedSubstepCount(), 1U);
   EXPECT_EQ(world.clothDistanceConstraints().activeFlags(), std::vector<std::uint32_t>({0}));
   EXPECT_EQ(world.brokenClothDistanceConstraintIds(), std::vector<ClothDistanceConstraintId>({0}));
   EXPECT_EQ(world.brokenClothDistanceConstraintIds(), std::vector<ClothDistanceConstraintId>({0}));

@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "benchmark": "phase1_tearing_review_current_integration_100k",
+  "captured_date": "2026-07-27",
+  "tested_commit": "89a33f1ad4127fb751bbc3f675684c46b36a1bee",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "driver": "596.49",
+    "compute_capability": "8.9"
+  },
+  "toolchain": {
+    "cuda": "12.6.20",
+    "cuda_architecture": "sm_89",
+    "msvc": "19.44.35226",
+    "cmake": "3.30.2",
+    "configuration": "Release"
+  },
+  "workload": {
+    "particles": 100000,
+    "cloth_constraints": 298701,
+    "bend_constraints": 297405,
+    "render_bindings": 100000,
+    "break_threshold": 100.0,
+    "expected_broken_constraints": 0,
+    "fixed_dt": {
+      "numerator": 1,
+      "denominator": 120
+    },
+    "substeps_per_frame": 2,
+    "solver_iterations": 8,
+    "collision": false,
+    "warmup_frames_per_window": 120,
+    "sample_frames_per_window": 600
+  },
+  "methodology": {
+    "resident_timed_scope": "CudaDistancePipeline::step + CudaDistancePipeline::sync",
+    "included": [
+      "integration",
+      "stable-ID cloth tear classification",
+      "all-family lambda clear",
+      "cloth distance solver",
+      "isometric bend solver",
+      "render-binding evaluation",
+      "velocity update",
+      "synchronization and sticky numerical-status check"
+    ],
+    "excluded": [
+      "world construction",
+      "constraint generation",
+      "pipeline initialization and uploads",
+      "no-hit cut event before warmup",
+      "full state readback",
+      "broken-ID query"
+    ],
+    "query_timed_scope": "sync + activeFlags download + stable host scan",
+    "query_active_flag_bytes": 1194804,
+    "query_samples_per_window": 21,
+    "window_count": 5,
+    "process_isolation": "one benchmark process per window",
+    "selection": "maximum per-window median; resident p95 is paired with the selected resident window"
+  },
+  "observations": [
+    {
+      "id": "p1-2-review-k5-1",
+      "resident_median_ms": 4.7576,
+      "resident_p95_ms": 6.4417,
+      "broken_id_query_median_ms": 0.8152
+    },
+    {
+      "id": "p1-2-review-k5-2",
+      "resident_median_ms": 4.702,
+      "resident_p95_ms": 6.2724,
+      "broken_id_query_median_ms": 0.5534
+    },
+    {
+      "id": "p1-2-review-k5-3",
+      "resident_median_ms": 4.6463,
+      "resident_p95_ms": 6.2579,
+      "broken_id_query_median_ms": 0.5718
+    },
+    {
+      "id": "p1-2-review-k5-4",
+      "resident_median_ms": 4.6822,
+      "resident_p95_ms": 6.3483,
+      "broken_id_query_median_ms": 0.5806
+    },
+    {
+      "id": "p1-2-review-k5-5",
+      "resident_median_ms": 4.4587,
+      "resident_p95_ms": 6.0275,
+      "broken_id_query_median_ms": 0.5532
+    }
+  ],
+  "result": {
+    "resident_selected_window": "p1-2-review-k5-1",
+    "resident_median_ms": 4.7576,
+    "resident_p95_ms": 6.4417,
+    "resident_gate_passed": true,
+    "broken_id_query_conservative_median_ms": 0.8152
+  },
+  "gate": {
+    "resident_median_max_ms_inclusive": 8.0,
+    "resident_p95_max_ms_exclusive": 16.667
+  }
+}
