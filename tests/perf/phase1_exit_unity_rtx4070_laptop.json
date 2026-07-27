@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "task": "P1-8",
+  "benchmark": "phase1_exit_unity_100k",
+  "date": "2026-07-27",
+  "source_test": "Assets/Plugins/AdaptorPhysX/Tests/EditMode/PhaseOneDemoEditModeTests.cs",
+  "methodology": {
+    "independent_process_windows": 5,
+    "selection": "maximum per-window median; report the p95 from the selected window",
+    "warmup_frames": 120,
+    "sample_frames": 600,
+    "timing_scope": "NativeWorld.Step(1/60) + direct NativeArray position/normal readback + Mesh upload",
+    "excluded_from_steady_state": [
+      "world construction",
+      "initial upload",
+      "one-shot cut event"
+    ]
+  },
+  "workload": {
+    "initial_particles": 100000,
+    "split_particles": 250,
+    "active_particles": 100250,
+    "cloth_constraints": 199350,
+    "broken_constraints_after_cut": 249,
+    "render_bindings": 100000,
+    "render_triangles": 198702,
+    "particle_radius": 0.006,
+    "fixed_dt_numerator": 1,
+    "fixed_dt_denominator": 120,
+    "substeps_per_frame": 2,
+    "solver_iterations": 2,
+    "collision": true
+  },
+  "absolute_gates": {
+    "median_ms_max": 16.667,
+    "p95_ms_max": 33.334,
+    "steady_managed_allocation_bytes": 0
+  },
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_memory_mib": 8188,
+    "driver": "596.49",
+    "cpu": "13th Gen Intel Core i9-13900HX",
+    "unity": "2022.3.54f1",
+    "msvc": "19.44.35226",
+    "msvc_toolset": "14.44.35207",
+    "cuda": "12.6.20",
+    "cmake": "3.30.2"
+  },
+  "windows": [
+    {
+      "id": 1,
+      "median_ms": 8.3056,
+      "p95_ms": 9.3223,
+      "cut_event_ms": 159.2044,
+      "managed_alloc_bytes": 0,
+      "tests_passed": 48,
+      "tests_total": 48
+    },
+    {
+      "id": 2,
+      "median_ms": 8.3839,
+      "p95_ms": 9.5666,
+      "cut_event_ms": 154.6199,
+      "managed_alloc_bytes": 0,
+      "tests_passed": 48,
+      "tests_total": 48
+    },
+    {
+      "id": 3,
+      "median_ms": 8.2904,
+      "p95_ms": 9.4017,
+      "cut_event_ms": 154.4263,
+      "managed_alloc_bytes": 0,
+      "tests_passed": 48,
+      "tests_total": 48
+    },
+    {
+      "id": 4,
+      "median_ms": 8.2902,
+      "p95_ms": 9.3653,
+      "cut_event_ms": 152.5472,
+      "managed_alloc_bytes": 0,
+      "tests_passed": 48,
+      "tests_total": 48
+    },
+    {
+      "id": 5,
+      "median_ms": 8.2775,
+      "p95_ms": 9.4361,
+      "cut_event_ms": 155.1192,
+      "managed_alloc_bytes": 0,
+      "tests_passed": 48,
+      "tests_total": 48
+    }
+  ],
+  "conservative_result": {
+    "selected_window": 2,
+    "median_ms": 8.3839,
+    "p95_ms": 9.5666,
+    "median_fps": 119.2761,
+    "maximum_cut_event_ms": 159.2044,
+    "gate_pass": true
+  }
+}

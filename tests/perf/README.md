@@ -83,3 +83,29 @@ The benchmark independently enforces median <= 8 ms and nearest-rank
 p95 < 16.667 ms. Capture at least five separate processes and retain all
 windows in `phase1_cloth_bend_rtx4070_laptop.json`; the conservative reported
 observation is the maximum per-window median and the p95 from that same window.
+
+## Phase 1 Unity exit workload
+
+`phase1_exit_unity_100k` 是独立的 Phase 1 收官条目，不替代或修改上面的
+DL-5 pure-distance 与 P1-1 cloth+bend 基线。权威测试位于 Unity
+`Assets/Plugins/AdaptorPhysX/Tests/EditMode/PhaseOneDemoEditModeTests.cs`，
+结果记录在 `phase1_exit_unity_rtx4070_laptop.json`：
+
+- 400 × 250 = 100,000 initial particles，切割后激活 250 个 stable split
+  particles，共 100,250 active particles；
+- 199,350 warp/weft cloth constraints、100,000 render bindings、
+  198,702 render triangles、particle radius 0.006；
+- cut 后 249 个 broken constraint IDs，升序且由数值门精确检查；
+- fixed dt 1/120 s，每 Unity frame 两个 substeps、两个 solver iterations，
+  self-collision 开启；
+- 120 warm-up + 600 measured frames；
+- timing 包含 `Step(1/60)`、100k position/normal direct `NativeArray`
+  readback 与 `Mesh` upload；world construction、initial upload 与一次性
+  cut event 不计入 steady-state，但 cut 耗时单独记录；
+- 五个独立 Unity batchmode 进程，取最大 per-window median 及同窗 p95；
+- 绝对门为 median ≤ 16.667 ms、p95 ≤ 33.334 ms、steady managed
+  allocation = 0 B。
+
+2026-07-27 RTX 4070 Laptop 记录的保守窗口为 K2：median 8.3839 ms、
+p95 9.5666 ms（约 119.28 FPS），通过绝对门；五窗最大一次性 cut event
+为 159.2044 ms。该 topology event 不被混入 steady-state 60+FPS 数字。
