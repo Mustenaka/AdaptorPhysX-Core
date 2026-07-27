@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(0)
+#define APX_ABI_VERSION_MINOR UINT32_C(1)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -96,6 +96,31 @@ typedef struct ApxDistanceConstraintDesc {
   float compliance;
 } ApxDistanceConstraintDesc;
 
+typedef uint32_t ApxClothDirection;
+
+#define APX_CLOTH_DIRECTION_WARP ((ApxClothDirection)0)
+#define APX_CLOTH_DIRECTION_WEFT ((ApxClothDirection)1)
+#define APX_CLOTH_DIRECTION_SHEAR ((ApxClothDirection)2)
+#define APX_NO_SUPPORTING_CLOTH_CONSTRAINT UINT32_MAX
+
+typedef struct ApxClothDistanceConstraintDesc {
+  uint32_t particleA;
+  uint32_t particleB;
+  float restLength;
+  float compliance;
+  float breakThreshold;
+  ApxClothDirection direction;
+} ApxClothDistanceConstraintDesc;
+
+typedef struct ApxBendConstraintDesc {
+  uint32_t oppositeA;
+  uint32_t oppositeB;
+  uint32_t edgeA;
+  uint32_t edgeB;
+  uint32_t supportingClothConstraint;
+  float compliance;
+} ApxBendConstraintDesc;
+
 /*
  * Proxy IDs are their stable caller-array indices.
  * Zero-initialize the full structure before filling it. Reserved and unused
@@ -139,6 +164,25 @@ APX_API ApxResult APX_CALL apxAddDistanceConstraints(ApxWorldHandle world,
                                                      const ApxDistanceConstraintDesc* constraints,
                                                      uint32_t count,
                                                      uint32_t* outFirstConstraintId) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxAddClothDistanceConstraints(
+    ApxWorldHandle world, const ApxClothDistanceConstraintDesc* constraints, uint32_t count,
+    uint32_t* outFirstConstraintId) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxAddBendConstraints(ApxWorldHandle world,
+                                                 const ApxBendConstraintDesc* constraints,
+                                                 uint32_t count,
+                                                 uint32_t* outFirstConstraintId) APX_NOEXCEPT;
+
+/*
+ * Returns all cloth-distance IDs that have broken since world creation in
+ * ascending stable-ID
+ * order. The query is cumulative and non-consuming.
+ */
+APX_API ApxResult APX_CALL apxGetBrokenClothDistanceConstraintIds(ApxWorldHandle world,
+                                                                  uint32_t* outConstraintIds,
+                                                                  uint32_t capacity,
+                                                                  uint32_t* outCount) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
                                                  const ApxColliderProxy* proxies,

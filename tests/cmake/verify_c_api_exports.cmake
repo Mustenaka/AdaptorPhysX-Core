@@ -52,11 +52,14 @@ list(REMOVE_DUPLICATES actual)
 list(SORT actual)
 set(
   expected
+  apxAddBendConstraints
+  apxAddClothDistanceConstraints
   apxAddDistanceConstraints
   apxAddParticles
   apxCreateWorld
   apxDestroyWorld
   apxGetAbiVersion
+  apxGetBrokenClothDistanceConstraintIds
   apxMapParticleBuffer
   apxSetColliderProxies
   apxStep

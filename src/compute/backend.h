@@ -61,6 +61,7 @@ enum class KernelId : std::uint16_t {
   kIntegrate = 0,
   kClearLambdas,
   kSolveDistance,
+  kSolveBend,
   kUpdateVelocity,
   kBuildSpatialHash,
   kSolveCollisions,

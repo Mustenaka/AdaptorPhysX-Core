@@ -7,6 +7,8 @@
 #include "core/collision/collider_proxy.h"
 #include "core/collision/collision_diagnostics.h"
 #include "core/collision/spatial_hash.h"
+#include "core/constraints/bend_constraint.h"
+#include "core/constraints/cloth_constraint.h"
 #include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
 #include "core/math_types.h"
@@ -50,6 +52,19 @@ class World final {
   [[nodiscard]] const DistanceConstraintSchedule& distanceConstraintSchedule() const noexcept {
     return distanceConstraintSchedule_;
   }
+  [[nodiscard]] const ClothDistanceConstraintSet& clothDistanceConstraints() const noexcept {
+    return clothDistanceConstraints_;
+  }
+  [[nodiscard]] const ClothDistanceConstraintSchedule& clothDistanceConstraintSchedule()
+      const noexcept {
+    return clothDistanceConstraintSchedule_;
+  }
+  [[nodiscard]] const BendConstraintSet& bendConstraints() const noexcept {
+    return bendConstraints_;
+  }
+  [[nodiscard]] const BendConstraintSchedule& bendConstraintSchedule() const noexcept {
+    return bendConstraintSchedule_;
+  }
   [[nodiscard]] const std::vector<ColliderProxy>& colliderProxies() const noexcept {
     return colliderProxies_;
   }
@@ -73,6 +88,13 @@ class World final {
   [[nodiscard]] WorldResult addDistanceConstraints(const DistanceConstraintDesc* constraints,
                                                    std::size_t count,
                                                    DistanceConstraintId* outFirstConstraintId);
+  [[nodiscard]] WorldResult addClothDistanceConstraints(
+      const ClothDistanceConstraintDesc* constraints, std::size_t count,
+      ClothDistanceConstraintId* outFirstConstraintId);
+  [[nodiscard]] WorldResult addBendConstraints(const BendConstraintDesc* constraints,
+                                               std::size_t count,
+                                               BendConstraintId* outFirstConstraintId);
+  [[nodiscard]] std::vector<ClothDistanceConstraintId> brokenClothDistanceConstraintIds() const;
 
   // Replaces the complete proxy table after validating the complete input
   // batch. Proxy IDs are the stable indices in caller order.
@@ -88,6 +110,8 @@ class World final {
   // Runs exactly one stable color/group-ordered CPU reference solver iteration
   // using WorldConfig.fixedTimeStep.
   [[nodiscard]] WorldResult solveDistanceConstraintsCpu() noexcept;
+  [[nodiscard]] WorldResult solveClothDistanceConstraintsCpu() noexcept;
+  [[nodiscard]] WorldResult solveBendConstraintsCpu() noexcept;
 
   // Adds frame time to the accumulator and runs only complete fixed substeps.
   // The optional output is written only on success.
@@ -100,7 +124,13 @@ class World final {
  private:
   [[nodiscard]] WorldResult poisonNumerically() noexcept;
   [[nodiscard]] WorldResult integrateParticlesCpu() noexcept;
+  [[nodiscard]] WorldResult solveDistanceXpbdCpu(ParticleId particleA, ParticleId particleB,
+                                                 float restLength, float compliance,
+                                                 float* lambda) noexcept;
   [[nodiscard]] WorldResult solveDistanceConstraintCpu(DistanceConstraintId constraintId) noexcept;
+  [[nodiscard]] WorldResult solveClothDistanceConstraintCpu(
+      ClothDistanceConstraintId constraintId) noexcept;
+  [[nodiscard]] WorldResult solveBendConstraintCpu(BendConstraintId constraintId) noexcept;
   [[nodiscard]] WorldResult solveCollisionsCpu() noexcept;
   [[nodiscard]] WorldResult updateVelocitiesCpu() noexcept;
   [[nodiscard]] WorldResult runFixedSubstepCpu() noexcept;
@@ -109,6 +139,10 @@ class World final {
   ParticleSoA particles_;
   DistanceConstraintSet distanceConstraints_;
   DistanceConstraintSchedule distanceConstraintSchedule_;
+  ClothDistanceConstraintSet clothDistanceConstraints_;
+  ClothDistanceConstraintSchedule clothDistanceConstraintSchedule_;
+  BendConstraintSet bendConstraints_;
+  BendConstraintSchedule bendConstraintSchedule_;
   std::vector<ColliderProxy> colliderProxies_;
   std::vector<Vec3> collisionPositionScratch_;
   std::vector<SpatialHashEntry> collisionSpatialHashEntries_;

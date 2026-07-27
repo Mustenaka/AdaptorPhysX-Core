@@ -8,6 +8,10 @@ add_library(
   core/collision/collision_solver.cpp
   core/collision/spatial_hash.cpp
   core/collision/spatial_hash.h
+  core/constraints/bend_constraint.cpp
+  core/constraints/bend_constraint.h
+  core/constraints/cloth_constraint.cpp
+  core/constraints/cloth_constraint.h
   core/constraints/constraint_graph.cpp
   core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp
@@ -48,6 +52,7 @@ if(APX_CUDA_ENABLED)
     compute/cuda/cuda_backend.h
     compute/cuda/cuda_distance_pipeline.cpp
     compute/cuda/cuda_distance_pipeline.h
+    compute/bend_kernel_args.h
     compute/collision_kernel_args.h
     compute/distance_kernel_args.h)
   target_include_directories(apx_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

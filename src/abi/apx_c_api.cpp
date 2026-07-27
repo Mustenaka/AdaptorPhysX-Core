@@ -13,6 +13,8 @@
 
 #include "compute/backend.h"
 #include "core/collision/collider_proxy.h"
+#include "core/constraints/bend_constraint.h"
+#include "core/constraints/cloth_constraint.h"
 #include "core/constraints/distance_constraint.h"
 #include "core/math_types.h"
 #include "core/particles.h"
@@ -62,11 +64,15 @@ static_assert(sizeof(ApxVec4) == 16);
 static_assert(sizeof(ApxWorldDesc) == 48);
 static_assert(sizeof(ApxParticleDesc) == 28);
 static_assert(sizeof(ApxDistanceConstraintDesc) == 16);
+static_assert(sizeof(ApxClothDistanceConstraintDesc) == 24);
+static_assert(sizeof(ApxBendConstraintDesc) == 24);
 static_assert(sizeof(ApxColliderProxy) == 48);
 static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24);
 static_assert(std::is_standard_layout_v<ApxWorldDesc>);
 static_assert(std::is_standard_layout_v<ApxParticleDesc>);
 static_assert(std::is_standard_layout_v<ApxDistanceConstraintDesc>);
+static_assert(std::is_standard_layout_v<ApxClothDistanceConstraintDesc>);
+static_assert(std::is_standard_layout_v<ApxBendConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxColliderProxy>);
 static_assert(std::is_standard_layout_v<ApxBufferView>);
 
@@ -196,6 +202,40 @@ template <typename Function>
         constraints[index].particleA,
         constraints[index].particleB,
         constraints[index].restLength,
+        constraints[index].compliance,
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::ClothDistanceConstraintDesc> convertClothDistanceConstraints(
+    const ApxClothDistanceConstraintDesc* constraints, std::uint32_t count) {
+  std::vector<apx::ClothDistanceConstraintDesc> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::ClothDistanceConstraintDesc{
+        constraints[index].particleA,
+        constraints[index].particleB,
+        constraints[index].restLength,
+        constraints[index].compliance,
+        constraints[index].breakThreshold,
+        static_cast<apx::ClothDirection>(constraints[index].direction),
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::BendConstraintDesc> convertBendConstraints(
+    const ApxBendConstraintDesc* constraints, std::uint32_t count) {
+  std::vector<apx::BendConstraintDesc> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::BendConstraintDesc{
+        constraints[index].oppositeA,
+        constraints[index].oppositeB,
+        constraints[index].edgeA,
+        constraints[index].edgeB,
+        constraints[index].supportingClothConstraint,
         constraints[index].compliance,
     });
   }
@@ -338,6 +378,111 @@ apxAddDistanceConstraints(ApxWorldHandle world, const ApxDistanceConstraintDesc*
       *outFirstConstraintId = firstConstraintId;
     }
     return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxAddClothDistanceConstraints(
+    ApxWorldHandle world, const ApxClothDistanceConstraintDesc* constraints, std::uint32_t count,
+    std::uint32_t* outFirstConstraintId) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (outFirstConstraintId == nullptr || (constraints == nullptr && count != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::ClothDistanceConstraintDesc> converted =
+        convertClothDistanceConstraints(constraints, count);
+    apx::ClothDistanceConstraintId firstConstraintId = 0;
+    result = mapWorldResult(world->stagingOrCpuWorld->addClothDistanceConstraints(
+        converted.empty() ? nullptr : converted.data(), converted.size(), &firstConstraintId));
+    if (result == APX_RESULT_SUCCESS) {
+      *outFirstConstraintId = firstConstraintId;
+    }
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxAddBendConstraints(ApxWorldHandle world, const ApxBendConstraintDesc* constraints,
+                      std::uint32_t count, std::uint32_t* outFirstConstraintId) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (outFirstConstraintId == nullptr || (constraints == nullptr && count != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::BendConstraintDesc> converted =
+        convertBendConstraints(constraints, count);
+    apx::BendConstraintId firstConstraintId = 0;
+    result = mapWorldResult(world->stagingOrCpuWorld->addBendConstraints(
+        converted.empty() ? nullptr : converted.data(), converted.size(), &firstConstraintId));
+    if (result == APX_RESULT_SUCCESS) {
+      *outFirstConstraintId = firstConstraintId;
+    }
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxGetBrokenClothDistanceConstraintIds(
+    ApxWorldHandle world, std::uint32_t* outConstraintIds, std::uint32_t capacity,
+    std::uint32_t* outCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (outCount == nullptr || (outConstraintIds == nullptr && capacity != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    std::vector<apx::ClothDistanceConstraintId> brokenIds;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      // TODO(Phase 4 zero-copy/event interop): this explicit query is the
+      // Phase 1 host-readback boundary.
+      apx::compute::DistancePipelineSnapshot snapshot;
+      result = mapComputeResult(world->cudaPipeline->download(&snapshot));
+      if (result != APX_RESULT_SUCCESS) {
+        return commitResult(world, result);
+      }
+      brokenIds.reserve(snapshot.clothActiveFlags.size());
+      for (std::size_t index = 0; index < snapshot.clothActiveFlags.size(); ++index) {
+        if (snapshot.clothActiveFlags[index] == 0) {
+          brokenIds.push_back(static_cast<apx::ClothDistanceConstraintId>(index));
+        }
+      }
+    } else
+#endif
+    {
+      brokenIds = world->stagingOrCpuWorld->brokenClothDistanceConstraintIds();
+    }
+
+    const auto requiredCount = static_cast<std::uint32_t>(brokenIds.size());
+    if (outConstraintIds == nullptr && capacity == 0) {
+      *outCount = requiredCount;
+      return APX_RESULT_SUCCESS;
+    }
+    if (capacity < requiredCount) {
+      *outCount = requiredCount;
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    }
+    for (std::size_t index = 0; index < brokenIds.size(); ++index) {
+      outConstraintIds[index] = brokenIds[index];
+    }
+    *outCount = requiredCount;
+    return APX_RESULT_SUCCESS;
   });
 }
 

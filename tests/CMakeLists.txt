@@ -78,6 +78,26 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_cuda_collision_determinism_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_cuda_cloth_bend_determinism_tests
+    determinism
+    determinism/cuda_cloth_bend_determinism_test.cpp)
+  target_include_directories(
+    apx_cuda_cloth_bend_determinism_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_cloth_bend_determinism_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_cloth_bend_cpu_cuda_tests
+    crosscheck
+    crosscheck/cloth_bend_cpu_cuda_test.cpp)
+  target_include_directories(
+    apx_cloth_bend_cpu_cuda_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cloth_bend_cpu_cuda_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_distance_100k_smoke_tests
     perf
     perf/cuda_distance_100k_smoke_test.cpp)
@@ -98,6 +118,16 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_cuda_distance_100k_benchmark_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_cuda_cloth_bend_100k_benchmark_tests
+    perf
+    perf/cuda_cloth_bend_100k_benchmark_test.cpp)
+  target_include_directories(
+    apx_cuda_cloth_bend_100k_benchmark_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_cloth_bend_100k_benchmark_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_collision_100k_smoke_tests
     perf
     perf/cuda_collision_100k_smoke_test.cpp)
@@ -111,6 +141,16 @@ endif()
 apx_add_gtest(apx_distance_constraint_tests unit/distance_constraint_test.cpp)
 target_include_directories(apx_distance_constraint_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_distance_constraint_tests PRIVATE apx_core)
+
+apx_add_gtest(apx_cloth_bend_constraint_tests unit/cloth_bend_constraint_test.cpp)
+target_include_directories(apx_cloth_bend_constraint_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_cloth_bend_constraint_tests PRIVATE apx_core)
+
+apx_add_gtest(apx_p1_legacy_collision_regression_tests
+              unit/p1_legacy_collision_regression_test.cpp)
+target_include_directories(apx_p1_legacy_collision_regression_tests
+                           PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_p1_legacy_collision_regression_tests PRIVATE apx_core)
 
 apx_add_gtest(apx_fixed_step_coloring_tests unit/fixed_step_coloring_test.cpp)
 target_include_directories(apx_fixed_step_coloring_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -126,6 +166,16 @@ apx_add_labeled_gtest(
   determinism/fixed_step_determinism_test.cpp)
 target_include_directories(apx_fixed_step_determinism_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_determinism_tests PRIVATE apx_core)
+
+apx_add_labeled_gtest(
+  apx_cloth_bend_determinism_tests
+  determinism
+  determinism/cloth_bend_determinism_test.cpp)
+target_include_directories(
+  apx_cloth_bend_determinism_tests
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_cloth_bend_determinism_tests PRIVATE apx_core)
 
 apx_add_labeled_gtest(
   apx_collision_determinism_tests

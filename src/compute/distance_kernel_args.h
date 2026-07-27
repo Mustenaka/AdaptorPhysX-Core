@@ -35,12 +35,14 @@ struct SolveDistanceKernelArgs final {
   Buffer restLengths{};
   Buffer compliances{};
   Buffer lambdas{};
+  Buffer activeFlags{};
   Buffer constraintOrder{};
   Buffer numericalStatus{};
   std::uint32_t particleCount = 0;
   std::uint32_t constraintCount = 0;
   std::uint32_t orderOffset = 0;
   std::uint32_t colorConstraintCount = 0;
+  std::uint32_t useActiveFlags = 0;
   float deltaTime = 0.0F;
 };
 

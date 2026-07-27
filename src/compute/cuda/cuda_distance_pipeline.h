@@ -25,6 +25,32 @@ struct DistancePipelineSnapshot final {
   std::vector<std::uint32_t> particleAIds;
   std::vector<std::uint32_t> particleBIds;
   std::vector<std::uint32_t> constraintOrder;
+  std::vector<float> clothLambdas;
+  std::vector<std::uint32_t> clothParticleAIds;
+  std::vector<std::uint32_t> clothParticleBIds;
+  std::vector<float> clothRestLengths;
+  std::vector<float> clothRestLengthSquared;
+  std::vector<float> clothCompliances;
+  std::vector<float> clothBreakThresholds;
+  std::vector<float> clothBreakLengthSquared;
+  std::vector<std::uint32_t> clothDirections;
+  std::vector<std::uint32_t> clothActiveFlags;
+  std::vector<std::uint32_t> clothConstraintOrder;
+  std::vector<float> bendLambdas;
+  std::vector<std::uint32_t> bendOppositeAIds;
+  std::vector<std::uint32_t> bendOppositeBIds;
+  std::vector<std::uint32_t> bendEdgeAIds;
+  std::vector<std::uint32_t> bendEdgeBIds;
+  std::vector<std::uint32_t> bendSupportingClothConstraintIds;
+  std::vector<float> bendK0;
+  std::vector<float> bendK1;
+  std::vector<float> bendK2;
+  std::vector<float> bendK3;
+  std::vector<float> bendQScales;
+  std::vector<float> bendRestEnergies;
+  std::vector<std::uint32_t> bendRestGeometryValidFlags;
+  std::vector<float> bendCompliances;
+  std::vector<std::uint32_t> bendConstraintOrder;
 };
 
 // Owns a GPU-resident copy of the Phase 0 particle and distance-constraint
@@ -53,11 +79,17 @@ class CudaDistancePipeline final {
 
   [[nodiscard]] std::size_t particleCount() const noexcept;
   [[nodiscard]] std::size_t constraintCount() const noexcept;
+  [[nodiscard]] std::size_t clothConstraintCount() const noexcept;
+  [[nodiscard]] std::size_t bendConstraintCount() const noexcept;
   [[nodiscard]] float accumulatedTime() const noexcept;
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept;
   [[nodiscard]] std::uint64_t enqueuedLambdaClearCount() const noexcept;
   [[nodiscard]] const std::vector<std::uint32_t>& constraintOrder() const noexcept;
   [[nodiscard]] const std::vector<std::uint32_t>& colorOffsets() const noexcept;
+  [[nodiscard]] const std::vector<std::uint32_t>& clothConstraintOrder() const noexcept;
+  [[nodiscard]] const std::vector<std::uint32_t>& clothColorOffsets() const noexcept;
+  [[nodiscard]] const std::vector<std::uint32_t>& bendConstraintOrder() const noexcept;
+  [[nodiscard]] const std::vector<std::uint32_t>& bendColorOffsets() const noexcept;
 
  private:
   class Impl;

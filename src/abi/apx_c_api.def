@@ -5,6 +5,9 @@ EXPORTS
   apxDestroyWorld
   apxAddParticles
   apxAddDistanceConstraints
+  apxAddClothDistanceConstraints
+  apxAddBendConstraints
+  apxGetBrokenClothDistanceConstraintIds
   apxSetColliderProxies
   apxStep
   apxMapParticleBuffer

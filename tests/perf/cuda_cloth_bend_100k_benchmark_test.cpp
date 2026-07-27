@@ -1,0 +1,237 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <vector>
+
+#include "compute/cuda/cuda_distance_pipeline.h"
+#include "core/world.h"
+
+namespace apx::compute {
+namespace {
+
+#if defined(NDEBUG)
+constexpr std::uint32_t kWidth = 400;
+constexpr std::uint32_t kHeight = 250;
+constexpr std::uint32_t kWarmupFrameCount = 120;
+constexpr std::uint32_t kSampleFrameCount = 600;
+constexpr std::uint32_t kSubstepsPerFrame = 2;
+constexpr std::uint32_t kSolverIterationCount = 8;
+constexpr float kFixedTimeStep = 1.0F / 120.0F;
+constexpr float kSpacing = 0.02F;
+constexpr double kMedianGateMilliseconds = 8.0;
+constexpr double kP95GateMilliseconds = 16.667;
+constexpr std::size_t kParticleCount = static_cast<std::size_t>(kWidth) * kHeight;
+constexpr std::size_t kWarpCount = static_cast<std::size_t>(kHeight) * (kWidth - 1);
+constexpr std::size_t kWeftCount = static_cast<std::size_t>(kHeight - 1) * kWidth;
+constexpr std::size_t kShearCount = static_cast<std::size_t>(kHeight - 1) * (kWidth - 1);
+constexpr std::size_t kClothConstraintCount = kWarpCount + kWeftCount + kShearCount;
+constexpr std::size_t kBendConstraintCount = static_cast<std::size_t>(kHeight - 2) * (kWidth - 1) +
+                                             static_cast<std::size_t>(kHeight - 1) * (kWidth - 2) +
+                                             kShearCount;
+
+static_assert(kParticleCount == 100000);
+static_assert(kWarpCount == 99750);
+static_assert(kWeftCount == 99600);
+static_assert(kShearCount == 99351);
+static_assert(kClothConstraintCount == 298701);
+static_assert(kBendConstraintCount == 297405);
+
+[[nodiscard]] float distance(const std::vector<ParticleDesc>& particles, ParticleId left,
+                             ParticleId right) {
+  const Vec3 delta{
+      particles[left].position.x - particles[right].position.x,
+      particles[left].position.y - particles[right].position.y,
+      particles[left].position.z - particles[right].position.z,
+  };
+  return std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+}
+
+[[nodiscard]] World makeBenchmarkWorld() {
+  WorldConfig config{};
+  config.fixedTimeStep = kFixedTimeStep;
+  config.solverIterations = kSolverIterationCount;
+  config.gravity = {0.0F, -9.81F, 0.0F};
+  config.initialParticleCapacity = kParticleCount;
+  World world(config);
+  std::vector<ParticleDesc> particles;
+  particles.reserve(kParticleCount);
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const std::uint32_t stableId = row * kWidth + column;
+      particles.push_back({
+          {static_cast<float>(column) * kSpacing, 5.0F - static_cast<float>(row) * kSpacing,
+           0.0001F * static_cast<float>((stableId * 17U) % 13U)},
+          {},
+          row == 0 ? 0.0F : 1.0F,
+      });
+    }
+  }
+  ParticleId firstParticle = UINT32_MAX;
+  if (world.addParticles(particles.data(), particles.size(), &firstParticle) !=
+          WorldResult::kSuccess ||
+      firstParticle != 0) {
+    return World{};
+  }
+
+  std::vector<ClothDistanceConstraintDesc> cloth;
+  cloth.reserve(kClothConstraintCount);
+  for (std::uint32_t row = 0; row < kHeight; ++row) {
+    for (std::uint32_t column = 0; column + 1 < kWidth; ++column) {
+      const ParticleId left = row * kWidth + column;
+      const ParticleId right = left + 1;
+      cloth.push_back(
+          {left, right, distance(particles, left, right), 1.0e-7F, 100.0F, ClothDirection::kWarp});
+    }
+  }
+  for (std::uint32_t row = 0; row + 1 < kHeight; ++row) {
+    for (std::uint32_t column = 0; column < kWidth; ++column) {
+      const ParticleId top = row * kWidth + column;
+      const ParticleId bottom = top + kWidth;
+      cloth.push_back(
+          {top, bottom, distance(particles, top, bottom), 2.0e-6F, 100.0F, ClothDirection::kWeft});
+    }
+  }
+  const std::uint32_t shearFirst = static_cast<std::uint32_t>(cloth.size());
+  for (std::uint32_t row = 0; row + 1 < kHeight; ++row) {
+    for (std::uint32_t column = 0; column + 1 < kWidth; ++column) {
+      const ParticleId topLeft = row * kWidth + column;
+      const ParticleId bottomRight = topLeft + kWidth + 1;
+      cloth.push_back({topLeft, bottomRight, distance(particles, topLeft, bottomRight), 5.0e-6F,
+                       100.0F, ClothDirection::kShear});
+    }
+  }
+  ClothDistanceConstraintId firstCloth = UINT32_MAX;
+  if (cloth.size() != kClothConstraintCount ||
+      world.addClothDistanceConstraints(cloth.data(), cloth.size(), &firstCloth) !=
+          WorldResult::kSuccess ||
+      firstCloth != 0) {
+    return World{};
+  }
+
+  std::vector<BendConstraintDesc> bends;
+  bends.reserve(kBendConstraintCount);
+  for (std::uint32_t row = 0; row + 1 < kHeight; ++row) {
+    for (std::uint32_t column = 0; column + 1 < kWidth; ++column) {
+      const ParticleId topLeft = row * kWidth + column;
+      bends.push_back({
+          topLeft + 1,
+          topLeft + kWidth,
+          topLeft,
+          topLeft + kWidth + 1,
+          shearFirst + row * (kWidth - 1) + column,
+          1.0e-4F,
+      });
+    }
+  }
+  for (std::uint32_t row = 1; row + 1 < kHeight; ++row) {
+    for (std::uint32_t column = 0; column + 1 < kWidth; ++column) {
+      const ParticleId edgeLeft = row * kWidth + column;
+      bends.push_back({
+          (row - 1) * kWidth + column,
+          (row + 1) * kWidth + column + 1,
+          edgeLeft,
+          edgeLeft + 1,
+          row * (kWidth - 1) + column,
+          1.0e-4F,
+      });
+    }
+  }
+  for (std::uint32_t row = 0; row + 1 < kHeight; ++row) {
+    for (std::uint32_t column = 1; column + 1 < kWidth; ++column) {
+      const ParticleId edgeTop = row * kWidth + column;
+      bends.push_back({
+          row * kWidth + column - 1,
+          (row + 1) * kWidth + column + 1,
+          edgeTop,
+          edgeTop + kWidth,
+          static_cast<std::uint32_t>(kWarpCount) + row * kWidth + column,
+          1.0e-4F,
+      });
+    }
+  }
+  BendConstraintId firstBend = UINT32_MAX;
+  if (bends.size() != kBendConstraintCount ||
+      world.addBendConstraints(bends.data(), bends.size(), &firstBend) != WorldResult::kSuccess ||
+      firstBend != 0) {
+    return World{};
+  }
+  return world;
+}
+
+[[nodiscard]] double percentile95(const std::vector<double>& sortedSamples) {
+  const std::size_t nearestRank = (sortedSamples.size() * 95U + 99U) / 100U;
+  return sortedSamples[nearestRank - 1U];
+}
+#endif
+
+TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate) {
+#if !defined(NDEBUG)
+  GTEST_SKIP() << "Phase 1 performance thresholds are enforced by Release builds only";
+#else
+  World source = makeBenchmarkWorld();
+  ASSERT_EQ(source.particles().size(), kParticleCount);
+  ASSERT_EQ(source.clothDistanceConstraints().size(), kClothConstraintCount);
+  ASSERT_EQ(source.bendConstraints().size(), kBendConstraintCount);
+  std::unique_ptr<CudaDistancePipeline> pipeline;
+  ASSERT_EQ(CudaDistancePipeline::create(source, &pipeline), Result::kSuccess);
+  const float frameDeltaTime = kFixedTimeStep * static_cast<float>(kSubstepsPerFrame);
+  for (std::uint32_t frame = 0; frame < kWarmupFrameCount; ++frame) {
+    ASSERT_EQ(pipeline->step(frameDeltaTime), Result::kSuccess);
+    ASSERT_EQ(pipeline->sync(), Result::kSuccess);
+  }
+
+  std::vector<double> samples;
+  samples.reserve(kSampleFrameCount);
+  for (std::uint32_t frame = 0; frame < kSampleFrameCount; ++frame) {
+    const auto begin = std::chrono::steady_clock::now();
+    const Result stepResult = pipeline->step(frameDeltaTime);
+    const Result syncResult = pipeline->sync();
+    const auto end = std::chrono::steady_clock::now();
+    ASSERT_EQ(stepResult, Result::kSuccess);
+    ASSERT_EQ(syncResult, Result::kSuccess);
+    samples.push_back(std::chrono::duration<double, std::milli>(end - begin).count());
+  }
+  std::sort(samples.begin(), samples.end());
+  const double medianMilliseconds =
+      (samples[kSampleFrameCount / 2 - 1] + samples[kSampleFrameCount / 2]) * 0.5;
+  const double p95Milliseconds = percentile95(samples);
+  const bool gatePassed =
+      medianMilliseconds <= kMedianGateMilliseconds && p95Milliseconds < kP95GateMilliseconds;
+  std::cout << std::fixed << std::setprecision(4)
+            << "APX_PERF_JSON {\"schema_version\":1,"
+               "\"benchmark\":\"phase1_cloth_anisotropic_bend_100k\","
+               "\"configuration\":\"Release\",\"particles\":"
+            << kParticleCount << ",\"cloth_constraints\":" << kClothConstraintCount
+            << ",\"bend_constraints\":" << kBendConstraintCount
+            << ",\"fixed_dt_numerator\":1,\"fixed_dt_denominator\":120"
+            << ",\"substeps_per_frame\":" << kSubstepsPerFrame
+            << ",\"solver_iterations\":" << kSolverIterationCount
+            << ",\"collision\":false,\"warmup_frames\":" << kWarmupFrameCount
+            << ",\"sample_frames\":" << kSampleFrameCount
+            << ",\"timing_scope\":\"step+sync\",\"median_ms\":" << medianMilliseconds
+            << ",\"p95_ms\":" << p95Milliseconds
+            << ",\"median_fps\":" << 1000.0 / medianMilliseconds
+            << ",\"median_gate_ms\":" << kMedianGateMilliseconds
+            << ",\"p95_exclusive_gate_ms\":" << kP95GateMilliseconds
+            << ",\"gate_pass\":" << (gatePassed ? "true" : "false") << "}\n";
+  EXPECT_LE(medianMilliseconds, kMedianGateMilliseconds);
+  EXPECT_LT(p95Milliseconds, kP95GateMilliseconds);
+
+  DistancePipelineSnapshot snapshot;
+  ASSERT_EQ(pipeline->download(&snapshot), Result::kSuccess);
+  ASSERT_EQ(snapshot.positions.size(), kParticleCount);
+  ASSERT_EQ(snapshot.clothLambdas.size(), kClothConstraintCount);
+  ASSERT_EQ(snapshot.bendLambdas.size(), kBendConstraintCount);
+#endif
+}
+
+}  // namespace
+}  // namespace apx::compute

@@ -13,6 +13,7 @@
 #include <new>
 #include <utility>
 
+#include "compute/bend_kernel_args.h"
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
@@ -76,14 +77,12 @@ __global__ void clearLambdasKernel(float* lambdas, std::uint32_t constraintCount
   }
 }
 
-__global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
-                                    const std::uint32_t* particleAIds,
-                                    const std::uint32_t* particleBIds, const float* restLengths,
-                                    const float* compliances, float* lambdas,
-                                    const std::uint32_t* constraintOrder,
-                                    std::uint32_t particleCount, std::uint32_t constraintCount,
-                                    std::uint32_t orderOffset, std::uint32_t colorConstraintCount,
-                                    float deltaTime, std::uint32_t* numericalStatus) {
+__global__ void solveDistanceKernel(
+    Vec3* positions, const float* inverseMasses, const std::uint32_t* particleAIds,
+    const std::uint32_t* particleBIds, const float* restLengths, const float* compliances,
+    float* lambdas, const std::uint32_t* activeFlags, const std::uint32_t* constraintOrder,
+    std::uint32_t particleCount, std::uint32_t constraintCount, std::uint32_t orderOffset,
+    std::uint32_t colorConstraintCount, float deltaTime, std::uint32_t* numericalStatus) {
   const std::size_t colorIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (colorIndex >= colorConstraintCount || *numericalStatus != 0) {
     return;
@@ -91,6 +90,9 @@ __global__ void solveDistanceKernel(Vec3* positions, const float* inverseMasses,
 
   const std::uint32_t constraintIndex = constraintOrder[orderOffset + colorIndex];
   if (constraintIndex >= constraintCount) {
+    return;
+  }
+  if (activeFlags != nullptr && activeFlags[constraintIndex] == 0) {
     return;
   }
   const std::uint32_t particleA = particleAIds[constraintIndex];
@@ -286,6 +288,163 @@ __device__ Vec3 scaleVec3(Vec3 value, float factor) {
 
 __device__ float dotVec3(Vec3 left, Vec3 right) {
   return left.x * right.x + left.y * right.y + left.z * right.z;
+}
+
+__device__ Vec3 crossVec3(Vec3 left, Vec3 right) {
+  return Vec3{left.y * right.z - left.z * right.y, left.z * right.x - left.x * right.z,
+              left.x * right.y - left.y * right.x};
+}
+
+__device__ bool bendTriangleDegenerate(Vec3 left, Vec3 right) {
+  constexpr float kRelativeSinSquaredEpsilon = 1.0e-12F;
+  const float leftSquared = dotVec3(left, left);
+  const float rightSquared = dotVec3(right, right);
+  const Vec3 areaVector = crossVec3(left, right);
+  const float crossSquared = dotVec3(areaVector, areaVector);
+  return leftSquared == 0.0F || rightSquared == 0.0F ||
+         crossSquared <= kRelativeSinSquaredEpsilon * leftSquared * rightSquared;
+}
+
+__device__ bool bendSamePosition(Vec3 left, Vec3 right) {
+  const Vec3 delta = subtractVec3(left, right);
+  return dotVec3(delta, delta) == 0.0F;
+}
+
+__global__ void solveBendKernel(
+    Vec3* positions, const float* inverseMasses, const std::uint32_t* oppositeAIds,
+    const std::uint32_t* oppositeBIds, const std::uint32_t* edgeAIds, const std::uint32_t* edgeBIds,
+    const std::uint32_t* supportingClothConstraintIds, const std::uint32_t* clothActiveFlags,
+    const float* k0, const float* k1, const float* k2, const float* k3, const float* qScales,
+    const float* restEnergies, const std::uint32_t* restGeometryValidFlags,
+    const float* compliances, float* lambdas, const std::uint32_t* constraintOrder,
+    std::uint32_t particleCount, std::uint32_t constraintCount, std::uint32_t clothConstraintCount,
+    std::uint32_t orderOffset, std::uint32_t colorConstraintCount, float deltaTime,
+    std::uint32_t* numericalStatus) {
+  const std::size_t colorIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (colorIndex >= colorConstraintCount || *numericalStatus != 0) {
+    return;
+  }
+  const std::uint32_t constraintIndex = constraintOrder[orderOffset + colorIndex];
+  if (constraintIndex >= constraintCount || restGeometryValidFlags[constraintIndex] == 0) {
+    return;
+  }
+  const std::uint32_t support = supportingClothConstraintIds[constraintIndex];
+  if (support != UINT32_MAX &&
+      (support >= clothConstraintCount || clothActiveFlags[support] == 0)) {
+    return;
+  }
+
+  const std::uint32_t ids[4] = {
+      edgeAIds[constraintIndex],
+      edgeBIds[constraintIndex],
+      oppositeAIds[constraintIndex],
+      oppositeBIds[constraintIndex],
+  };
+  for (std::uint32_t participant = 0; participant < 4; ++participant) {
+    if (ids[participant] >= particleCount) {
+      return;
+    }
+  }
+  const Vec3 current[4] = {
+      positions[ids[0]],
+      positions[ids[1]],
+      positions[ids[2]],
+      positions[ids[3]],
+  };
+  for (const Vec3 position : current) {
+    if (!isFiniteVec3(position)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+  }
+  constexpr std::uint32_t kPairs[6][2] = {
+      {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3},
+  };
+  for (const auto& pair : kPairs) {
+    if (bendSamePosition(current[pair[0]], current[pair[1]])) {
+      return;
+    }
+  }
+
+  const Vec3 d1 = subtractVec3(current[1], current[0]);
+  const Vec3 d2 = subtractVec3(current[2], current[0]);
+  const Vec3 d3 = subtractVec3(current[3], current[0]);
+  if (bendTriangleDegenerate(d1, d2) || bendTriangleDegenerate(d1, d3)) {
+    return;
+  }
+  const float coefficient1 = k1[constraintIndex];
+  const float coefficient2 = k2[constraintIndex];
+  const float coefficient3 = k3[constraintIndex];
+  const float qScale = qScales[constraintIndex];
+  const Vec3 h{
+      coefficient1 * d1.x + coefficient2 * d2.x + coefficient3 * d3.x,
+      coefficient1 * d1.y + coefficient2 * d2.y + coefficient3 * d3.y,
+      coefficient1 * d1.z + coefficient2 * d2.z + coefficient3 * d3.z,
+  };
+  const float energy = 0.5F * qScale * dotVec3(h, h);
+  const float constraintValue = energy - restEnergies[constraintIndex];
+  Vec3 gradients[4]{};
+  gradients[1] = scaleVec3(h, qScale * coefficient1);
+  gradients[2] = scaleVec3(h, qScale * coefficient2);
+  gradients[3] = scaleVec3(h, qScale * coefficient3);
+  gradients[0] = Vec3{
+      -(gradients[1].x + gradients[2].x + gradients[3].x),
+      -(gradients[1].y + gradients[2].y + gradients[3].y),
+      -(gradients[1].z + gradients[2].z + gradients[3].z),
+  };
+
+  float weightedGradientSquared = 0.0F;
+  float masses[4]{};
+  for (std::uint32_t participant = 0; participant < 4; ++participant) {
+    masses[participant] = inverseMasses[ids[participant]];
+    weightedGradientSquared +=
+        masses[participant] * dotVec3(gradients[participant], gradients[participant]);
+  }
+  const float deltaTimeSquared = deltaTime * deltaTime;
+  const float alphaTilde = compliances[constraintIndex] / deltaTimeSquared;
+  const float denominator = weightedGradientSquared + alphaTilde;
+  if (!isfinite(energy) || !isfinite(constraintValue) || !isfinite(weightedGradientSquared) ||
+      !isfinite(alphaTilde) || !isfinite(denominator)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  for (const Vec3 gradient : gradients) {
+    if (!isFiniteVec3(gradient)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+  }
+  if (denominator == 0.0F) {
+    return;
+  }
+
+  const float previousLambda = lambdas[constraintIndex];
+  const float deltaLambda = (-constraintValue - alphaTilde * previousLambda) / denominator;
+  const float nextLambda = previousLambda + deltaLambda;
+  Vec3 candidates[4]{};
+  for (std::uint32_t participant = 0; participant < 4; ++participant) {
+    candidates[participant] = addVec3(
+        current[participant], scaleVec3(gradients[participant], masses[participant] * deltaLambda));
+  }
+  if (!isfinite(nextLambda)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  for (const Vec3 candidate : candidates) {
+    if (!isFiniteVec3(candidate)) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+  }
+
+  // Stable coloring gives every participant a unique writer per launch.
+  lambdas[constraintIndex] = nextLambda;
+  for (std::uint32_t participant = 0; participant < 4; ++participant) {
+    if (masses[participant] > 0.0F) {
+      positions[ids[participant]] = candidates[participant];
+    }
+  }
+  (void)k0;
 }
 
 __device__ Vec3 xyzVec3(Vec4 value) { return Vec3{value.x, value.y, value.z}; }
@@ -983,6 +1142,8 @@ class CudaBackend final : public Backend {
         return dispatchClearLambdas(dispatch);
       case KernelId::kSolveDistance:
         return dispatchSolveDistance(dispatch);
+      case KernelId::kSolveBend:
+        return dispatchSolveBend(dispatch);
       case KernelId::kUpdateVelocity:
         return dispatchUpdateVelocity(dispatch);
       case KernelId::kBuildSpatialHash:
@@ -1242,6 +1403,7 @@ class CudaBackend final : public Backend {
         !std::isfinite(deltaTimeSquared) || deltaTimeSquared <= 0.0F ||
         arguments.orderOffset > arguments.constraintCount ||
         arguments.colorConstraintCount > arguments.constraintCount - arguments.orderOffset ||
+        arguments.useActiveFlags > 1 ||
         !areDistinct(arguments.positions, arguments.inverseMasses, arguments.particleAIds,
                      arguments.particleBIds, arguments.restLengths, arguments.compliances,
                      arguments.lambdas, arguments.constraintOrder, arguments.numericalStatus)) {
@@ -1255,6 +1417,7 @@ class CudaBackend final : public Backend {
     const float* restLengths = nullptr;
     const float* compliances = nullptr;
     float* lambdas = nullptr;
+    const std::uint32_t* activeFlags = nullptr;
     const std::uint32_t* constraintOrder = nullptr;
     std::uint32_t* numericalStatus = nullptr;
 
@@ -1277,6 +1440,9 @@ class CudaBackend final : public Backend {
     if (result == Result::kSuccess) {
       result = resolveMutable(arguments.lambdas, arguments.constraintCount, &lambdas);
     }
+    if (result == Result::kSuccess && arguments.useActiveFlags != 0) {
+      result = resolveConst(arguments.activeFlags, arguments.constraintCount, &activeFlags);
+    }
     if (result == Result::kSuccess) {
       result = resolveConst(arguments.constraintOrder, arguments.constraintCount, &constraintOrder);
     }
@@ -1286,11 +1452,141 @@ class CudaBackend final : public Backend {
     if (result != Result::kSuccess) {
       return result;
     }
+    if (arguments.useActiveFlags != 0 &&
+        !areDistinct(arguments.activeFlags, arguments.positions, arguments.inverseMasses,
+                     arguments.particleAIds, arguments.particleBIds, arguments.restLengths,
+                     arguments.compliances, arguments.lambdas, arguments.constraintOrder,
+                     arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
 
     solveDistanceKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, inverseMasses, particleAIds, particleBIds, restLengths, compliances, lambdas,
-        constraintOrder, arguments.particleCount, arguments.constraintCount, arguments.orderOffset,
-        arguments.colorConstraintCount, arguments.deltaTime, numericalStatus);
+        activeFlags, constraintOrder, arguments.particleCount, arguments.constraintCount,
+        arguments.orderOffset, arguments.colorConstraintCount, arguments.deltaTime,
+        numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchSolveBend(const DispatchDesc& dispatch) noexcept {
+    SolveBendKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments)) {
+      return Result::kInvalidArgument;
+    }
+    const float deltaTimeSquared = arguments.deltaTime * arguments.deltaTime;
+    if (!hasLaunchCoverage(dispatch, arguments.colorConstraintCount) ||
+        !std::isfinite(arguments.deltaTime) || arguments.deltaTime <= 0.0F ||
+        !std::isfinite(deltaTimeSquared) || deltaTimeSquared <= 0.0F ||
+        arguments.orderOffset > arguments.constraintCount ||
+        arguments.colorConstraintCount > arguments.constraintCount - arguments.orderOffset ||
+        !areDistinct(arguments.positions, arguments.inverseMasses, arguments.oppositeAIds,
+                     arguments.oppositeBIds, arguments.edgeAIds, arguments.edgeBIds,
+                     arguments.supportingClothConstraintIds, arguments.k0, arguments.k1,
+                     arguments.k2, arguments.k3, arguments.qScales, arguments.restEnergies,
+                     arguments.restGeometryValidFlags, arguments.compliances, arguments.lambdas,
+                     arguments.constraintOrder, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    Vec3* positions = nullptr;
+    const float* inverseMasses = nullptr;
+    const std::uint32_t* oppositeAIds = nullptr;
+    const std::uint32_t* oppositeBIds = nullptr;
+    const std::uint32_t* edgeAIds = nullptr;
+    const std::uint32_t* edgeBIds = nullptr;
+    const std::uint32_t* supportingClothConstraintIds = nullptr;
+    const std::uint32_t* clothActiveFlags = nullptr;
+    const float* coefficient0 = nullptr;
+    const float* coefficient1 = nullptr;
+    const float* coefficient2 = nullptr;
+    const float* coefficient3 = nullptr;
+    const float* qScales = nullptr;
+    const float* restEnergies = nullptr;
+    const std::uint32_t* restGeometryValidFlags = nullptr;
+    const float* compliances = nullptr;
+    float* lambdas = nullptr;
+    const std::uint32_t* constraintOrder = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+
+    Result result = resolveMutable(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.inverseMasses, arguments.particleCount, &inverseMasses);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.oppositeAIds, arguments.constraintCount, &oppositeAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.oppositeBIds, arguments.constraintCount, &oppositeBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.edgeAIds, arguments.constraintCount, &edgeAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.edgeBIds, arguments.constraintCount, &edgeBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.supportingClothConstraintIds, arguments.constraintCount,
+                            &supportingClothConstraintIds);
+    }
+    if (result == Result::kSuccess && arguments.clothConstraintCount != 0) {
+      result = resolveConst(arguments.clothActiveFlags, arguments.clothConstraintCount,
+                            &clothActiveFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.k0, arguments.constraintCount, &coefficient0);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.k1, arguments.constraintCount, &coefficient1);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.k2, arguments.constraintCount, &coefficient2);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.k3, arguments.constraintCount, &coefficient3);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.qScales, arguments.constraintCount, &qScales);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.restEnergies, arguments.constraintCount, &restEnergies);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.restGeometryValidFlags, arguments.constraintCount,
+                            &restGeometryValidFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.compliances, arguments.constraintCount, &compliances);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.lambdas, arguments.constraintCount, &lambdas);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.constraintOrder, arguments.constraintCount, &constraintOrder);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    if (arguments.clothConstraintCount != 0 &&
+        !areDistinct(arguments.clothActiveFlags, arguments.positions, arguments.inverseMasses,
+                     arguments.oppositeAIds, arguments.oppositeBIds, arguments.edgeAIds,
+                     arguments.edgeBIds, arguments.supportingClothConstraintIds, arguments.k0,
+                     arguments.k1, arguments.k2, arguments.k3, arguments.qScales,
+                     arguments.restEnergies, arguments.restGeometryValidFlags,
+                     arguments.compliances, arguments.lambdas, arguments.constraintOrder,
+                     arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    solveBendKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, inverseMasses, oppositeAIds, oppositeBIds, edgeAIds, edgeBIds,
+        supportingClothConstraintIds, clothActiveFlags, coefficient0, coefficient1, coefficient2,
+        coefficient3, qScales, restEnergies, restGeometryValidFlags, compliances, lambdas,
+        constraintOrder, arguments.particleCount, arguments.constraintCount,
+        arguments.clothConstraintCount, arguments.orderOffset, arguments.colorConstraintCount,
+        arguments.deltaTime, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
