@@ -158,6 +158,26 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_cuda_cut_query_determinism_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_seam_self_collision_cpu_cuda_tests
+    crosscheck
+    crosscheck/seam_self_collision_cpu_cuda_test.cpp)
+  target_include_directories(
+    apx_seam_self_collision_cpu_cuda_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_seam_self_collision_cpu_cuda_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_cuda_seam_self_collision_determinism_tests
+    determinism
+    determinism/cuda_seam_self_collision_determinism_test.cpp)
+  target_include_directories(
+    apx_cuda_seam_self_collision_determinism_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_seam_self_collision_determinism_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_distance_100k_smoke_tests
     perf
     perf/cuda_distance_100k_smoke_test.cpp)
@@ -196,6 +216,19 @@ if(APX_CUDA_ENABLED)
     PRIVATE
       "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(apx_cuda_collision_100k_smoke_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_cuda_seam_self_collision_100k_benchmark_tests
+    perf
+    perf/cuda_seam_self_collision_100k_benchmark_test.cpp)
+  target_include_directories(
+    apx_cuda_seam_self_collision_100k_benchmark_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(
+    apx_cuda_seam_self_collision_100k_benchmark_tests
+    PRIVATE
+      apx_backend_cuda)
 endif()
 
 apx_add_gtest(apx_distance_constraint_tests unit/distance_constraint_test.cpp)
@@ -231,6 +264,10 @@ target_link_libraries(apx_fixed_step_coloring_tests PRIVATE apx_core)
 apx_add_gtest(apx_collision_tests unit/collision_test.cpp)
 target_include_directories(apx_collision_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_collision_tests PRIVATE apx_core)
+
+apx_add_gtest(apx_seam_self_collision_tests unit/seam_self_collision_test.cpp)
+target_include_directories(apx_seam_self_collision_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_seam_self_collision_tests PRIVATE apx_core)
 
 apx_add_labeled_gtest(
   apx_fixed_step_determinism_tests
@@ -285,6 +322,16 @@ apx_add_labeled_gtest(
   determinism/collision_determinism_test.cpp)
 target_include_directories(apx_collision_determinism_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_collision_determinism_tests PRIVATE apx_core)
+
+apx_add_labeled_gtest(
+  apx_seam_self_collision_determinism_tests
+  determinism
+  determinism/seam_self_collision_determinism_test.cpp)
+target_include_directories(
+  apx_seam_self_collision_determinism_tests
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_seam_self_collision_determinism_tests PRIVATE apx_core)
 
 add_executable(apx_c_api_header_c_test unit/c_api_header_c_test.c)
 target_link_libraries(apx_c_api_header_c_test PRIVATE apx_c_api)
