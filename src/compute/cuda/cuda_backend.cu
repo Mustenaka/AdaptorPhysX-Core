@@ -754,17 +754,48 @@ __device__ std::uint32_t upperHashBound(const std::uint64_t* sortedKeys,
   return first;
 }
 
+__device__ std::uint64_t selfCollisionPairKey(std::uint32_t particleA, std::uint32_t particleB) {
+  const std::uint32_t minimum = particleA < particleB ? particleA : particleB;
+  const std::uint32_t maximum = particleA < particleB ? particleB : particleA;
+  return (static_cast<std::uint64_t>(minimum) << 32U) | maximum;
+}
+
+__device__ bool isSelfCollisionPairExcluded(std::uint32_t particleA, std::uint32_t particleB,
+                                            const std::uint64_t* excludedClothPairKeys,
+                                            const std::uint32_t* excludedClothConstraintIds,
+                                            const std::uint32_t* clothActiveFlags,
+                                            std::uint32_t excludedClothPairCount,
+                                            std::uint32_t* numericalStatus) {
+  const std::uint64_t pairKey = selfCollisionPairKey(particleA, particleB);
+  if (excludedClothPairCount == 0) {
+    return false;
+  }
+  std::uint32_t clothIndex = lowerHashBound(excludedClothPairKeys, excludedClothPairCount, pairKey);
+  while (clothIndex < excludedClothPairCount && excludedClothPairKeys[clothIndex] == pairKey) {
+    const std::uint32_t constraintId = excludedClothConstraintIds[clothIndex];
+    if (constraintId >= excludedClothPairCount) {
+      reportNumericalFailure(numericalStatus);
+      return true;
+    }
+    if (clothActiveFlags[constraintId] != 0U) {
+      return true;
+    }
+    ++clothIndex;
+  }
+  return false;
+}
+
 __device__ bool sameSpatialCell(const SpatialHashValue& left, const SpatialHashValue& right) {
   return left.x == right.x && left.y == right.y && left.z == right.z;
 }
 
-__global__ void solveCollisionsKernel(const Vec3* positionsIn, Vec3* positionsOut,
-                                      const float* inverseMasses, const std::uint64_t* sortedKeys,
-                                      const SpatialHashValue* sortedValues,
-                                      const ColliderProxy* colliderProxies,
-                                      std::uint32_t particleCount, std::uint32_t proxyCount,
-                                      float particleRadius, float inverseCellWidth,
-                                      std::uint32_t* numericalStatus) {
+__global__ void solveCollisionsKernel(
+    const Vec3* positionsIn, Vec3* positionsOut, const float* inverseMasses,
+    const std::uint64_t* sortedKeys, const SpatialHashValue* sortedValues,
+    const ColliderProxy* colliderProxies, std::uint32_t particleCount, std::uint32_t proxyCount,
+    float particleRadius, float inverseCellWidth, const std::uint64_t* excludedClothPairKeys,
+    const std::uint32_t* excludedClothConstraintIds, const std::uint32_t* clothActiveFlags,
+    std::uint32_t excludedClothPairCount, std::uint32_t* numericalStatus) {
   const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (particleIndex >= particleCount || *numericalStatus != 0) {
     return;
@@ -808,6 +839,12 @@ __global__ void solveCollisionsKernel(const Vec3* positionsIn, Vec3* positionsOu
           if (value.objectId >= particleCount) {
             reportNumericalFailure(numericalStatus);
             return;
+          }
+          if (isSelfCollisionPairExcluded(static_cast<std::uint32_t>(particleIndex), value.objectId,
+                                          excludedClothPairKeys, excludedClothConstraintIds,
+                                          clothActiveFlags, excludedClothPairCount,
+                                          numericalStatus)) {
+            continue;
           }
           Vec3 correction{};
           if (!particlePairCorrection(position, positionsIn[value.objectId], inverseMass,
@@ -918,13 +955,13 @@ __device__ bool particlePairContact(Vec3 positionA, Vec3 positionB, float diamet
   return true;
 }
 
-__global__ void countCollisionContactsKernel(const Vec3* positions, const std::uint64_t* sortedKeys,
-                                             const SpatialHashValue* sortedValues,
-                                             const ColliderProxy* colliderProxies,
-                                             std::uint32_t* pairCounts, std::uint32_t* proxyCounts,
-                                             std::uint32_t particleCount, std::uint32_t proxyCount,
-                                             float particleRadius, float inverseCellWidth,
-                                             std::uint32_t* numericalStatus) {
+__global__ void countCollisionContactsKernel(
+    const Vec3* positions, const std::uint64_t* sortedKeys, const SpatialHashValue* sortedValues,
+    const ColliderProxy* colliderProxies, std::uint32_t* pairCounts, std::uint32_t* proxyCounts,
+    std::uint32_t particleCount, std::uint32_t proxyCount, float particleRadius,
+    float inverseCellWidth, const std::uint64_t* excludedClothPairKeys,
+    const std::uint32_t* excludedClothConstraintIds, const std::uint32_t* clothActiveFlags,
+    std::uint32_t excludedClothPairCount, std::uint32_t* numericalStatus) {
   const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (particleIndex >= particleCount) {
     return;
@@ -965,6 +1002,12 @@ __global__ void countCollisionContactsKernel(const Vec3* positions, const std::u
             reportNumericalFailure(numericalStatus);
             return;
           }
+          if (isSelfCollisionPairExcluded(static_cast<std::uint32_t>(particleIndex), value.objectId,
+                                          excludedClothPairKeys, excludedClothConstraintIds,
+                                          clothActiveFlags, excludedClothPairCount,
+                                          numericalStatus)) {
+            continue;
+          }
           bool contact = false;
           if (!particlePairContact(position, positions[value.objectId], diameterSquared,
                                    &contact)) {
@@ -997,6 +1040,8 @@ __global__ void writeCollisionContactsKernel(
     const std::uint32_t* proxyOffsets, std::uint64_t* pairIds, std::uint64_t* proxyIds,
     std::uint32_t particleCount, std::uint32_t proxyCount, std::uint32_t totalPairCount,
     std::uint32_t totalProxyCount, float particleRadius, float inverseCellWidth,
+    const std::uint64_t* excludedClothPairKeys, const std::uint32_t* excludedClothConstraintIds,
+    const std::uint32_t* clothActiveFlags, std::uint32_t excludedClothPairCount,
     std::uint32_t* numericalStatus) {
   const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (particleIndex >= particleCount || *numericalStatus != 0) {
@@ -1034,6 +1079,12 @@ __global__ void writeCollisionContactsKernel(
             return;
           }
           if (value.objectId <= particleIndex) {
+            continue;
+          }
+          if (isSelfCollisionPairExcluded(static_cast<std::uint32_t>(particleIndex), value.objectId,
+                                          excludedClothPairKeys, excludedClothConstraintIds,
+                                          clothActiveFlags, excludedClothPairCount,
+                                          numericalStatus)) {
             continue;
           }
           bool contact = false;
@@ -2027,6 +2078,10 @@ class CudaBackend final : public Backend {
         !std::isfinite(particleDiameter) || particleDiameter <= 0.0F ||
         !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
         !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        (arguments.excludedClothPairCount != 0 &&
+         (!static_cast<bool>(arguments.excludedClothPairKeys) ||
+          !static_cast<bool>(arguments.excludedClothConstraintIds) ||
+          !static_cast<bool>(arguments.clothActiveFlags))) ||
         !areDistinct(arguments.positionsIn, arguments.positionsOut, arguments.inverseMasses,
                      arguments.sortedKeys, arguments.sortedValues, arguments.colliderProxies,
                      arguments.numericalStatus)) {
@@ -2039,6 +2094,9 @@ class CudaBackend final : public Backend {
     const std::uint64_t* sortedKeys = nullptr;
     const SpatialHashValue* sortedValues = nullptr;
     const ColliderProxy* colliderProxies = nullptr;
+    const std::uint64_t* excludedClothPairKeys = nullptr;
+    const std::uint32_t* excludedClothConstraintIds = nullptr;
+    const std::uint32_t* clothActiveFlags = nullptr;
     std::uint32_t* numericalStatus = nullptr;
     Result result = resolveConst(arguments.positionsIn, arguments.particleCount, &positionsIn);
     if (result == Result::kSuccess) {
@@ -2056,6 +2114,18 @@ class CudaBackend final : public Backend {
     if (result == Result::kSuccess && arguments.proxyCount != 0) {
       result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
     }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothPairKeys, arguments.excludedClothPairCount,
+                            &excludedClothPairKeys);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothConstraintIds, arguments.excludedClothPairCount,
+                            &excludedClothConstraintIds);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.clothActiveFlags, arguments.excludedClothPairCount,
+                            &clothActiveFlags);
+    }
     if (result == Result::kSuccess) {
       result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
     }
@@ -2066,7 +2136,8 @@ class CudaBackend final : public Backend {
     solveCollisionsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positionsIn, positionsOut, inverseMasses, sortedKeys, sortedValues, colliderProxies,
         arguments.particleCount, arguments.proxyCount, arguments.particleRadius,
-        arguments.inverseCellWidth, numericalStatus);
+        arguments.inverseCellWidth, excludedClothPairKeys, excludedClothConstraintIds,
+        clothActiveFlags, arguments.excludedClothPairCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
@@ -2081,6 +2152,10 @@ class CudaBackend final : public Backend {
         !std::isfinite(arguments.particleRadius) || arguments.particleRadius <= 0.0F ||
         !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
         !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        (arguments.excludedClothPairCount != 0 &&
+         (!static_cast<bool>(arguments.excludedClothPairKeys) ||
+          !static_cast<bool>(arguments.excludedClothConstraintIds) ||
+          !static_cast<bool>(arguments.clothActiveFlags))) ||
         !areDistinct(arguments.positions, arguments.sortedKeys, arguments.sortedValues,
                      arguments.colliderProxies, arguments.pairCounts, arguments.proxyCounts,
                      arguments.numericalStatus)) {
@@ -2091,6 +2166,9 @@ class CudaBackend final : public Backend {
     const std::uint64_t* sortedKeys = nullptr;
     const SpatialHashValue* sortedValues = nullptr;
     const ColliderProxy* colliderProxies = nullptr;
+    const std::uint64_t* excludedClothPairKeys = nullptr;
+    const std::uint32_t* excludedClothConstraintIds = nullptr;
+    const std::uint32_t* clothActiveFlags = nullptr;
     std::uint32_t* pairCounts = nullptr;
     std::uint32_t* proxyCounts = nullptr;
     std::uint32_t* numericalStatus = nullptr;
@@ -2103,6 +2181,18 @@ class CudaBackend final : public Backend {
     }
     if (result == Result::kSuccess && arguments.proxyCount != 0) {
       result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothPairKeys, arguments.excludedClothPairCount,
+                            &excludedClothPairKeys);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothConstraintIds, arguments.excludedClothPairCount,
+                            &excludedClothConstraintIds);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.clothActiveFlags, arguments.excludedClothPairCount,
+                            &clothActiveFlags);
     }
     if (result == Result::kSuccess) {
       result = resolveMutable(arguments.pairCounts, arguments.particleCount, &pairCounts);
@@ -2120,7 +2210,8 @@ class CudaBackend final : public Backend {
     countCollisionContactsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, sortedKeys, sortedValues, colliderProxies, pairCounts, proxyCounts,
         arguments.particleCount, arguments.proxyCount, arguments.particleRadius,
-        arguments.inverseCellWidth, numericalStatus);
+        arguments.inverseCellWidth, excludedClothPairKeys, excludedClothConstraintIds,
+        clothActiveFlags, arguments.excludedClothPairCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 
@@ -2135,6 +2226,10 @@ class CudaBackend final : public Backend {
         !std::isfinite(arguments.particleRadius) || arguments.particleRadius <= 0.0F ||
         !std::isfinite(diameterSquared) || diameterSquared <= 0.0F ||
         !std::isfinite(arguments.inverseCellWidth) || arguments.inverseCellWidth <= 0.0F ||
+        (arguments.excludedClothPairCount != 0 &&
+         (!static_cast<bool>(arguments.excludedClothPairKeys) ||
+          !static_cast<bool>(arguments.excludedClothConstraintIds) ||
+          !static_cast<bool>(arguments.clothActiveFlags))) ||
         !areDistinct(arguments.positions, arguments.sortedKeys, arguments.sortedValues,
                      arguments.colliderProxies, arguments.pairCounts, arguments.proxyCounts,
                      arguments.pairOffsets, arguments.proxyOffsets, arguments.pairIds,
@@ -2146,6 +2241,9 @@ class CudaBackend final : public Backend {
     const std::uint64_t* sortedKeys = nullptr;
     const SpatialHashValue* sortedValues = nullptr;
     const ColliderProxy* colliderProxies = nullptr;
+    const std::uint64_t* excludedClothPairKeys = nullptr;
+    const std::uint32_t* excludedClothConstraintIds = nullptr;
+    const std::uint32_t* clothActiveFlags = nullptr;
     const std::uint32_t* pairCounts = nullptr;
     const std::uint32_t* proxyCounts = nullptr;
     const std::uint32_t* pairOffsets = nullptr;
@@ -2162,6 +2260,18 @@ class CudaBackend final : public Backend {
     }
     if (result == Result::kSuccess && arguments.proxyCount != 0) {
       result = resolveConst(arguments.colliderProxies, arguments.proxyCount, &colliderProxies);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothPairKeys, arguments.excludedClothPairCount,
+                            &excludedClothPairKeys);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.excludedClothConstraintIds, arguments.excludedClothPairCount,
+                            &excludedClothConstraintIds);
+    }
+    if (result == Result::kSuccess && arguments.excludedClothPairCount != 0) {
+      result = resolveConst(arguments.clothActiveFlags, arguments.excludedClothPairCount,
+                            &clothActiveFlags);
     }
     if (result == Result::kSuccess) {
       result = resolveConst(arguments.pairCounts, arguments.particleCount, &pairCounts);
@@ -2196,7 +2306,8 @@ class CudaBackend final : public Backend {
         positions, sortedKeys, sortedValues, colliderProxies, pairCounts, proxyCounts, pairOffsets,
         proxyOffsets, pairIds, proxyIds, arguments.particleCount, arguments.proxyCount,
         arguments.totalPairCount, arguments.totalProxyCount, arguments.particleRadius,
-        arguments.inverseCellWidth, numericalStatus);
+        arguments.inverseCellWidth, excludedClothPairKeys, excludedClothConstraintIds,
+        clothActiveFlags, arguments.excludedClothPairCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 

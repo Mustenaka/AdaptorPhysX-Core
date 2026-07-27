@@ -239,6 +239,10 @@ WorldResult World::solveCollisionsCpu() noexcept {
             if (neighborId >= particles_.size()) {
               return poisonNumerically();
             }
+            if (selfCollisionFilter_.excludes(static_cast<ParticleId>(particleIndex), neighborId,
+                                              clothDistanceConstraints_.activeFlags())) {
+              continue;
+            }
 
             Vec3 correction{};
             if (!pairCorrection(position, particles_.positions_[neighborId], inverseMass,

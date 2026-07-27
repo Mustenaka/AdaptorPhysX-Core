@@ -116,8 +116,13 @@ WorldResult World::addClothDistanceConstraints(const ClothDistanceConstraintDesc
   }
   ClothDistanceConstraintSchedule nextSchedule;
   nextSchedule.rebuild(participants, particles_.size());
+  SelfCollisionFilter nextSelfCollisionFilter;
+  if (config_.particleRadius > 0.0F) {
+    nextSelfCollisionFilter.rebuild(nextConstraints.particleAIds(), nextConstraints.particleBIds());
+  }
   clothDistanceConstraints_ = std::move(nextConstraints);
   clothDistanceConstraintSchedule_ = std::move(nextSchedule);
+  selfCollisionFilter_ = std::move(nextSelfCollisionFilter);
   *outFirstConstraintId = firstId;
   return WorldResult::kSuccess;
 }

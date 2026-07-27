@@ -98,8 +98,45 @@ void hashVector(std::uint64_t* hash, const std::vector<Element>& values) {
   return hashes;
 }
 
+[[nodiscard]] std::vector<std::uint64_t> runBrokenNeighborScene() {
+  WorldConfig config{};
+  config.fixedTimeStep = 1.0F / 120.0F;
+  config.solverIterations = 4;
+  config.gravity = Vec3{};
+  config.particleRadius = 0.1F;
+  World world(config);
+  const std::array<ParticleDesc, 2> particles{{
+      {Vec3{0.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+      {Vec3{0.05F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+  }};
+  ParticleId firstParticle = std::numeric_limits<ParticleId>::max();
+  EXPECT_EQ(world.addParticles(particles.data(), particles.size(), &firstParticle),
+            WorldResult::kSuccess);
+  const ClothDistanceConstraintDesc constraint{0, 1, 0.01F, 0.0F, 2.0F, ClothDirection::kWarp};
+  ClothDistanceConstraintId firstConstraint = std::numeric_limits<ClothDistanceConstraintId>::max();
+  EXPECT_EQ(world.addClothDistanceConstraints(&constraint, 1, &firstConstraint),
+            WorldResult::kSuccess);
+  EXPECT_GT(0.05F, 0.01F * 2.0F);
+
+  const CutResult noCut{};
+  std::vector<std::uint64_t> hashes;
+  hashes.reserve(60);
+  for (std::uint32_t frame = 0; frame < 60; ++frame) {
+    EXPECT_EQ(world.step(1.0F / 60.0F), WorldResult::kSuccess);
+    CollisionDiagnostics contacts;
+    EXPECT_EQ(world.collectCollisionDiagnostics(&contacts), WorldResult::kSuccess);
+    hashes.push_back(hashWorld(world, noCut, contacts));
+  }
+  EXPECT_EQ(world.clothDistanceConstraints().activeFlags(), (std::vector<std::uint32_t>{0U}));
+  return hashes;
+}
+
 TEST(SeamSelfCollisionDeterminism, RepeatedCpuRunsMatchEveryFrameForSixtyFrames) {
   EXPECT_EQ(runScene(), runScene());
+}
+
+TEST(SelfCollisionNeighborFilterDeterminism, BrokenEdgeSceneMatchesEveryFrameForSixtyFrames) {
+  EXPECT_EQ(runBrokenNeighborScene(), runBrokenNeighborScene());
 }
 
 }  // namespace

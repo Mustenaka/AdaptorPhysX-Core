@@ -6,6 +6,7 @@
 
 #include "core/collision/collider_proxy.h"
 #include "core/collision/collision_diagnostics.h"
+#include "core/collision/self_collision_filter.h"
 #include "core/collision/spatial_hash.h"
 #include "core/constraints/bend_constraint.h"
 #include "core/constraints/cloth_constraint.h"
@@ -73,6 +74,9 @@ class World final {
   }
   [[nodiscard]] const std::vector<ColliderProxy>& colliderProxies() const noexcept {
     return colliderProxies_;
+  }
+  [[nodiscard]] const SelfCollisionFilter& selfCollisionFilter() const noexcept {
+    return selfCollisionFilter_;
   }
   [[nodiscard]] const RenderVertexBindingSet& renderVertexBindings() const noexcept {
     return renderVertexBindings_;
@@ -187,6 +191,7 @@ class World final {
   RenderTriangleSet renderTriangles_;
   std::vector<Vec3> renderVertexNormals_;
   std::vector<ColliderProxy> colliderProxies_;
+  SelfCollisionFilter selfCollisionFilter_;
   std::vector<Vec3> collisionPositionScratch_;
   std::vector<SpatialHashEntry> collisionSpatialHashEntries_;
   float collisionInverseCellWidth_ = 0.0F;

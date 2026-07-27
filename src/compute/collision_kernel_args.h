@@ -34,6 +34,10 @@ struct SolveCollisionsKernelArgs final {
   std::uint32_t proxyCount = 0;
   float particleRadius = 0.0F;
   float inverseCellWidth = 0.0F;
+  Buffer excludedClothPairKeys{};
+  Buffer excludedClothConstraintIds{};
+  Buffer clothActiveFlags{};
+  std::uint32_t excludedClothPairCount = 0;
 };
 
 struct CountCollisionContactsKernelArgs final {
@@ -48,6 +52,10 @@ struct CountCollisionContactsKernelArgs final {
   std::uint32_t proxyCount = 0;
   float particleRadius = 0.0F;
   float inverseCellWidth = 0.0F;
+  Buffer excludedClothPairKeys{};
+  Buffer excludedClothConstraintIds{};
+  Buffer clothActiveFlags{};
+  std::uint32_t excludedClothPairCount = 0;
 };
 
 struct WriteCollisionContactsKernelArgs final {
@@ -68,6 +76,10 @@ struct WriteCollisionContactsKernelArgs final {
   std::uint32_t totalProxyCount = 0;
   float particleRadius = 0.0F;
   float inverseCellWidth = 0.0F;
+  Buffer excludedClothPairKeys{};
+  Buffer excludedClothConstraintIds{};
+  Buffer clothActiveFlags{};
+  std::uint32_t excludedClothPairCount = 0;
 };
 
 static_assert(std::is_trivially_copyable_v<BuildSpatialHashKernelArgs>);

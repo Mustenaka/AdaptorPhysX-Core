@@ -116,5 +116,44 @@ TEST(CudaSeamSelfCollisionDeterminism, RepeatedPipelinesMatchEveryFrameForSixtyF
   }
 }
 
+TEST(CudaSelfCollisionNeighborFilterDeterminism, BrokenEdgePipelinesMatchEveryFrameForSixtyFrames) {
+  WorldConfig config{};
+  config.fixedTimeStep = 1.0F / 120.0F;
+  config.solverIterations = 4;
+  config.gravity = Vec3{};
+  config.particleRadius = 0.1F;
+  World source(config);
+  const std::array<ParticleDesc, 2> particles{{
+      {Vec3{0.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+      {Vec3{0.05F, 0.0F, 0.0F}, Vec3{}, 1.0F},
+  }};
+  ParticleId firstParticle = std::numeric_limits<ParticleId>::max();
+  ASSERT_EQ(source.addParticles(particles.data(), particles.size(), &firstParticle),
+            WorldResult::kSuccess);
+  const ClothDistanceConstraintDesc constraint{0, 1, 0.01F, 0.0F, 2.0F, ClothDirection::kWarp};
+  ClothDistanceConstraintId firstConstraint = std::numeric_limits<ClothDistanceConstraintId>::max();
+  ASSERT_EQ(source.addClothDistanceConstraints(&constraint, 1, &firstConstraint),
+            WorldResult::kSuccess);
+  ASSERT_GT(0.05F, 0.01F * 2.0F);
+
+  std::unique_ptr<CudaDistancePipeline> first;
+  std::unique_ptr<CudaDistancePipeline> second;
+  ASSERT_EQ(CudaDistancePipeline::create(source, &first), Result::kSuccess);
+  ASSERT_EQ(CudaDistancePipeline::create(source, &second), Result::kSuccess);
+  for (std::uint32_t frame = 0; frame < 60; ++frame) {
+    ASSERT_EQ(first->step(1.0F / 60.0F), Result::kSuccess);
+    ASSERT_EQ(second->step(1.0F / 60.0F), Result::kSuccess);
+    DistancePipelineSnapshot firstState;
+    DistancePipelineSnapshot secondState;
+    ASSERT_EQ(first->download(&firstState), Result::kSuccess);
+    ASSERT_EQ(second->download(&secondState), Result::kSuccess);
+    CollisionDiagnostics firstContacts;
+    CollisionDiagnostics secondContacts;
+    ASSERT_EQ(first->collectCollisionDiagnostics(&firstContacts), Result::kSuccess);
+    ASSERT_EQ(second->collectCollisionDiagnostics(&secondContacts), Result::kSuccess);
+    EXPECT_EQ(hashState(firstState, firstContacts), hashState(secondState, secondContacts));
+  }
+}
+
 }  // namespace
 }  // namespace apx::compute
