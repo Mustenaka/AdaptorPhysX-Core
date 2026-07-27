@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -105,6 +106,60 @@ void expectTerminalNumericalFailure(ApxBackendKind backend) {
 
   ASSERT_EQ(apxDestroyWorld(world.handle), APX_RESULT_SUCCESS);
   world.handle = nullptr;
+}
+
+void expectTearQueryCapacityContract(ApxBackendKind backend) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = backend;
+  desc.fixedTimeStep = 1.0F;
+  desc.solverIterations = 1;
+  desc.gravity = {};
+
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 3> particles{{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{0.5F, 0.0F, 0.0F}, 1.0F},
+      {ApxVec3{1.0F, 1.0F, 0.0F}, ApxVec3{}, 0.0F},
+  }};
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles.data(),
+                            static_cast<std::uint32_t>(particles.size()), &firstId),
+            APX_RESULT_SUCCESS);
+  const std::array<ApxClothDistanceConstraintDesc, 2> constraints{{
+      {0, 1, 1.0F, 1.0e6F, 1.05F, APX_CLOTH_DIRECTION_WARP},
+      {1, 2, 1.0F, 1.0e6F, 1.28F, APX_CLOTH_DIRECTION_WEFT},
+  }};
+  ASSERT_EQ(
+      apxAddClothDistanceConstraints(world.handle, constraints.data(),
+                                     static_cast<std::uint32_t>(constraints.size()), &firstId),
+      APX_RESULT_SUCCESS);
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  std::uint32_t brokenCount = UINT32_MAX;
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, nullptr, 0, &brokenCount),
+            APX_RESULT_SUCCESS);
+  ASSERT_EQ(brokenCount, 1U);
+  std::array<std::uint32_t, 2> brokenIds{{77U, 88U}};
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, brokenIds.data(), 2, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 1U);
+  EXPECT_EQ(brokenIds, (std::array<std::uint32_t, 2>{0U, 88U}));
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  brokenIds = {77U, 88U};
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, brokenIds.data(), 1, &brokenCount),
+            APX_RESULT_CAPACITY_EXCEEDED);
+  EXPECT_EQ(brokenCount, 2U);
+  EXPECT_EQ(brokenIds, (std::array<std::uint32_t, 2>{77U, 88U}));
+
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, nullptr, 0, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 2U);
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, brokenIds.data(), 2, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 2U);
+  EXPECT_EQ(brokenIds, (std::array<std::uint32_t, 2>{0U, 1U}));
 }
 
 TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
@@ -291,6 +346,16 @@ TEST(CApiClothBend, AddsStrictlyAdditiveDescriptorsAndReturnsStableEmptyBrokenSe
             APX_RESULT_INVALID_ARGUMENT);
   EXPECT_EQ(brokenCount, 83U);
 }
+
+TEST(CApiTearing, CpuQueryIsCumulativeStableAndCapacityChecked) {
+  expectTearQueryCapacityContract(APX_BACKEND_CPU);
+}
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiTearing, CudaQueryIsCumulativeStableAndCapacityChecked) {
+  expectTearQueryCapacityContract(APX_BACKEND_CUDA);
+}
+#endif
 
 TEST(CApiMap, EnforcesSingleReadOnlySnapshotAndBlocksMutation) {
   WorldOwner world = createCpuWorld();

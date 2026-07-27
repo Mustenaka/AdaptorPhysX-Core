@@ -67,6 +67,7 @@ enum class KernelId : std::uint16_t {
   kSolveCollisions,
   kCountCollisionContacts,
   kWriteCollisionContacts,
+  kClassifyClothTears,
 };
 
 struct KernelArg final {

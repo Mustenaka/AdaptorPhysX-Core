@@ -17,6 +17,7 @@
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "compute/tear_kernel_args.h"
 #include "core/collision/collider_proxy.h"
 #include "core/collision/spatial_hash.h"
 
@@ -163,6 +164,40 @@ __global__ void solveDistanceKernel(
   }
   if (inverseMassB > 0.0F) {
     positions[particleB] = nextPositionB;
+  }
+}
+
+__global__ void classifyClothTearsKernel(
+    const Vec3* positions, const std::uint32_t* particleAIds, const std::uint32_t* particleBIds,
+    const float* restLengthSquared, const float* breakLengthSquared, std::uint32_t* activeFlags,
+    std::uint32_t particleCount, std::uint32_t constraintCount, std::uint32_t* numericalStatus) {
+  const std::size_t constraintIndex =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (constraintIndex >= constraintCount || activeFlags[constraintIndex] == 0) {
+    return;
+  }
+
+  const std::uint32_t particleA = particleAIds[constraintIndex];
+  const std::uint32_t particleB = particleBIds[constraintIndex];
+  if (particleA >= particleCount || particleB >= particleCount || particleA == particleB) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  const Vec3 positionA = positions[particleA];
+  const Vec3 positionB = positions[particleB];
+  const float deltaX = positionA.x - positionB.x;
+  const float deltaY = positionA.y - positionB.y;
+  const float deltaZ = positionA.z - positionB.z;
+  const float currentLengthSquared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+  if (!isfinite(currentLengthSquared)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  if (currentLengthSquared >= restLengthSquared[constraintIndex] &&
+      currentLengthSquared >= breakLengthSquared[constraintIndex]) {
+    activeFlags[constraintIndex] = 0;
   }
 }
 
@@ -1154,6 +1189,8 @@ class CudaBackend final : public Backend {
         return dispatchCountCollisionContacts(dispatch);
       case KernelId::kWriteCollisionContacts:
         return dispatchWriteCollisionContacts(dispatch);
+      case KernelId::kClassifyClothTears:
+        return dispatchClassifyClothTears(dispatch);
     }
     return Result::kUnsupported;
   }
@@ -1389,6 +1426,55 @@ class CudaBackend final : public Backend {
 
     clearLambdasKernel<<<dispatch.grid.x, dispatch.block.x>>>(lambdas, arguments.constraintCount,
                                                               numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchClassifyClothTears(const DispatchDesc& dispatch) noexcept {
+    ClassifyClothTearsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments) ||
+        !hasLaunchCoverage(dispatch, arguments.constraintCount) ||
+        !areDistinct(arguments.positions, arguments.particleAIds, arguments.particleBIds,
+                     arguments.restLengthSquared, arguments.breakLengthSquared,
+                     arguments.activeFlags, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positions = nullptr;
+    const std::uint32_t* particleAIds = nullptr;
+    const std::uint32_t* particleBIds = nullptr;
+    const float* restLengthSquared = nullptr;
+    const float* breakLengthSquared = nullptr;
+    std::uint32_t* activeFlags = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+
+    Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.particleAIds, arguments.constraintCount, &particleAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.particleBIds, arguments.constraintCount, &particleBIds);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          resolveConst(arguments.restLengthSquared, arguments.constraintCount, &restLengthSquared);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.breakLengthSquared, arguments.constraintCount,
+                            &breakLengthSquared);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.activeFlags, arguments.constraintCount, &activeFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    classifyClothTearsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, particleAIds, particleBIds, restLengthSquared, breakLengthSquared, activeFlags,
+        arguments.particleCount, arguments.constraintCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 

@@ -14,6 +14,7 @@
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "compute/tear_kernel_args.h"
 #include "core/world.h"
 
 namespace apx::compute {
@@ -944,6 +945,24 @@ class CudaDistancePipeline::Impl final {
           numericalStatus_, particleCount_,     config_.fixedTimeStep, config_.gravity,
       };
       result = enqueue(KernelId::kIntegrate, integrateArguments, particleCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+    }
+
+    if (clothConstraintCount_ != 0) {
+      const ClassifyClothTearsKernelArgs tearArguments{
+          positions_,
+          clothParticleAIds_,
+          clothParticleBIds_,
+          clothRestLengthSquared_,
+          clothBreakLengthSquared_,
+          clothActiveFlags_,
+          numericalStatus_,
+          particleCount_,
+          clothConstraintCount_,
+      };
+      result = enqueue(KernelId::kClassifyClothTears, tearArguments, clothConstraintCount_);
       if (result != Result::kSuccess) {
         return result;
       }
