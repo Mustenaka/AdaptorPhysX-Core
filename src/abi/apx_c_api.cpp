@@ -641,10 +641,6 @@ apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::ui
     std::size_t requiredSize = world->stagingOrCpuWorld->renderVertexPositions().size();
 #if APX_HAS_CUDA
     if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
-      result = mapComputeResult(world->cudaPipeline->sync());
-      if (result != APX_RESULT_SUCCESS) {
-        return commitResult(world, result);
-      }
       requiredSize = world->cudaPipeline->renderVertexCount();
     }
 #endif
