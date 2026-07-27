@@ -11,11 +11,12 @@
 namespace apx {
 namespace {
 
-[[nodiscard]] World makeSplitWorld() {
+[[nodiscard]] World makeSplitWorld(std::size_t maximumParticleCapacity = 6) {
   WorldConfig config{};
   config.fixedTimeStep = 1.0F / 120.0F;
   config.solverIterations = 4;
   config.gravity = {};
+  config.maximumParticleCapacity = maximumParticleCapacity;
   World world(config);
   const std::array<ParticleDesc, 5> particles{{
       {{0.0F, 0.0F, 0.0F}, {0.125F, 0.0F, 0.0F}, 1.0F},
@@ -70,6 +71,7 @@ TEST(CutQuery, CutsStableBondsSplitsSharedParticleAndRebuildsSchedule) {
   EXPECT_EQ(result.splitParticleCount, 1U);
   EXPECT_EQ(result.firstSplitParticleId, 5U);
   ASSERT_EQ(world.particles().size(), 6U);
+  EXPECT_EQ(world.particles().activeFlags(), (std::vector<std::uint32_t>{1, 1, 1, 1, 1, 1}));
   EXPECT_EQ(std::memcmp(&world.particles().positions()[5], &sourcePosition, sizeof(Vec3)), 0);
   EXPECT_EQ(std::memcmp(&world.particles().previousPositions()[5], &sourcePrevious, sizeof(Vec3)),
             0);
@@ -100,6 +102,21 @@ TEST(CutQuery, CutsStableBondsSplitsSharedParticleAndRebuildsSchedule) {
   EXPECT_EQ(repeated.splitParticleCount, 0U);
   EXPECT_EQ(repeated.firstSplitParticleId, UINT32_MAX);
   EXPECT_EQ(world.particles().size(), 6U);
+}
+
+TEST(CutQuery, CapacityExhaustionPreservesTopologySlotMaskAndOutput) {
+  World world = makeSplitWorld(5);
+  const std::vector<std::uint32_t> activeBefore = world.clothDistanceConstraints().activeFlags();
+  const std::vector<ParticleId> endpointsBefore = world.clothDistanceConstraints().particleAIds();
+  const std::vector<std::uint32_t> slotsBefore = world.particles().activeFlags();
+  CutResult output{77U, 88U, 99U, 111U};
+
+  EXPECT_EQ(world.cut(seamThroughCenter(), &output), WorldResult::kCapacityExceeded);
+  EXPECT_EQ(output.cutId, 77U);
+  EXPECT_EQ(world.particles().size(), 5U);
+  EXPECT_EQ(world.particles().activeFlags(), slotsBefore);
+  EXPECT_EQ(world.clothDistanceConstraints().activeFlags(), activeBefore);
+  EXPECT_EQ(world.clothDistanceConstraints().particleAIds(), endpointsBefore);
 }
 
 TEST(CutQuery, InvalidAndNoHitQueriesPreserveTopologyAndOutputs) {
@@ -158,11 +175,13 @@ TEST(CutQuery, CoincidentBondUsesPointDistanceWithoutNonFiniteArithmetic) {
   state.previousPositions = state.positions;
   state.velocities.resize(2);
   state.inverseMasses = {1.0F, 1.0F};
+  state.particleActiveFlags = {1, 1};
   state.clothParticleAIds = {0};
   state.clothParticleBIds = {1};
   state.clothActiveFlags = {1};
   state.splitFlags = {0, 0};
   state.initialParticleCount = 2;
+  state.maximumParticleCount = 2;
   CutResult result{};
   EXPECT_EQ(applyCutQuery(seamThroughCenter(), 7, &state, &result), CutApplyResult::kSuccess);
   EXPECT_EQ(result.cutId, 7U);

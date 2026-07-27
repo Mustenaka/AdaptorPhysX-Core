@@ -58,10 +58,12 @@ set(
   apxAddParticles
   apxBindRenderVertices
   apxCreateWorld
+  apxCreateWorldWithParticleCapacity
   apxCut
   apxDestroyWorld
   apxGetAbiVersion
   apxGetBrokenClothDistanceConstraintIds
+  apxGetLastCutDetails
   apxGetRenderVertexBindings
   apxGetRenderVertexNormals
   apxGetRenderVertexPositions

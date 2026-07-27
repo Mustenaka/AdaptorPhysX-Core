@@ -17,6 +17,7 @@ namespace {
   config.solverIterations = 4;
   config.gravity = Vec3{};
   config.particleRadius = particleRadius;
+  config.maximumParticleCapacity = 4;
   World world(config);
   const std::array<ParticleDesc, 3> particles{{
       {Vec3{0.0F, 0.0F, 0.0F}, Vec3{}, 1.0F},

@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(4)
+#define APX_ABI_VERSION_MINOR UINT32_C(5)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -182,6 +182,18 @@ APX_API ApxResult APX_CALL apxGetAbiVersion(uint32_t* outMajor, uint32_t* outMin
 APX_API ApxResult APX_CALL apxCreateWorld(const ApxWorldDesc* desc,
                                           ApxWorldHandle* outWorld) APX_NOEXCEPT;
 
+/*
+ * Additive fixed-capacity creation path for sealed runtime particle
+ * activation.
+ * maximumParticleCapacity must be non-zero and no smaller than
+ * desc->initialParticleCapacity.
+ * All particle and collision buffers use this
+ * immutable upper bound; apxCut never grows it.
+ */
+APX_API ApxResult APX_CALL
+apxCreateWorldWithParticleCapacity(const ApxWorldDesc* desc, uint32_t maximumParticleCapacity,
+                                   ApxWorldHandle* outWorld) APX_NOEXCEPT;
+
 APX_API ApxResult APX_CALL apxDestroyWorld(ApxWorldHandle world) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxAddParticles(ApxWorldHandle world, const ApxParticleDesc* particles,
@@ -254,6 +266,25 @@ APX_API ApxResult APX_CALL apxGetRenderVertexNormals(ApxWorldHandle world, ApxVe
  */
 APX_API ApxResult APX_CALL apxCut(ApxWorldHandle world, const ApxCutQuery* query,
                                   ApxCutResult* outResult) APX_NOEXCEPT;
+
+/*
+ * Returns the exact stable-ID sets from the most recent successful apxCut.
+ * IDs are ascending;
+ * queries are cumulative for that event and non-consuming.
+ * All three count pointers are
+ * required. Passing all three data pointers as null
+ * with zero capacities performs a count-only
+ * query. Otherwise, a null data
+ * pointer is valid only when that event set is empty. If any
+ * capacity is
+ * insufficient, no data buffer is written and all required counts are returned.
+ */
+APX_API ApxResult APX_CALL
+apxGetLastCutDetails(ApxWorldHandle world, uint32_t* outConstraintIds, uint32_t constraintCapacity,
+                     uint32_t* outConstraintCount, uint32_t* outAffectedParticleIds,
+                     uint32_t affectedParticleCapacity, uint32_t* outAffectedParticleCount,
+                     uint32_t* outActivatedParticleIds, uint32_t activatedParticleCapacity,
+                     uint32_t* outActivatedParticleCount) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
                                                  const ApxColliderProxy* proxies,

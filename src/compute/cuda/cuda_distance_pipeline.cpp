@@ -68,9 +68,12 @@ class CudaDistancePipeline::Impl final {
     config_ = source.config();
     particleCount_ = static_cast<std::uint32_t>(source.particles().size());
     initialParticleCount_ = particleCount_;
-    particleCapacity_ = particleCount_ <= std::numeric_limits<std::uint32_t>::max() / 2U
-                            ? particleCount_ * 2U
-                            : particleCount_;
+    particleCapacity_ = static_cast<std::uint32_t>(source.config().maximumParticleCapacity != 0
+                                                       ? source.config().maximumParticleCapacity
+                                                       : source.particles().size());
+    if (particleCapacity_ < particleCount_) {
+      return Result::kInvalidArgument;
+    }
     constraintCount_ = static_cast<std::uint32_t>(source.distanceConstraints().size());
     clothConstraintCount_ = static_cast<std::uint32_t>(source.clothDistanceConstraints().size());
     bendConstraintCount_ = static_cast<std::uint32_t>(source.bendConstraints().size());
@@ -84,6 +87,7 @@ class CudaDistancePipeline::Impl final {
 
     try {
       cutSplitFlags_.resize(initialParticleCount_, 0);
+      particleActiveFlags_ = source.particles().activeFlags();
       colorOffsets_.reserve(source.distanceConstraintSchedule().colorCount() + 1);
       constraintOrder_.reserve(source.distanceConstraints().size());
       colorOffsets_.push_back(0);
@@ -401,6 +405,7 @@ class CudaDistancePipeline::Impl final {
       snapshot.previousPositions.resize(particleCount_);
       snapshot.velocities.resize(particleCount_);
       snapshot.inverseMasses.resize(particleCount_);
+      snapshot.particleActiveFlags = particleActiveFlags_;
       snapshot.lambdas.resize(constraintCount_);
       snapshot.particleAIds.resize(constraintCount_);
       snapshot.particleBIds.resize(constraintCount_);
@@ -691,6 +696,7 @@ class CudaDistancePipeline::Impl final {
       state.previousPositions = std::move(snapshot.previousPositions);
       state.velocities = std::move(snapshot.velocities);
       state.inverseMasses = std::move(snapshot.inverseMasses);
+      state.particleActiveFlags = particleActiveFlags_;
       state.clothParticleAIds = std::move(snapshot.clothParticleAIds);
       state.clothParticleBIds = std::move(snapshot.clothParticleBIds);
       state.clothActiveFlags = std::move(snapshot.clothActiveFlags);
@@ -703,10 +709,12 @@ class CudaDistancePipeline::Impl final {
       state.renderParticleCIds = std::move(snapshot.renderParticleCIds);
       state.splitFlags = cutSplitFlags_;
       state.initialParticleCount = initialParticleCount_;
+      state.maximumParticleCount = particleCapacity_;
 
       CutResult cutResult;
-      const CutApplyResult applyResult =
-          applyCutQuery(canonical, static_cast<std::uint32_t>(nextCutId_), &state, &cutResult);
+      CutDetails details;
+      const CutApplyResult applyResult = applyCutQuery(
+          canonical, static_cast<std::uint32_t>(nextCutId_), &state, &cutResult, &details);
       switch (applyResult) {
         case CutApplyResult::kInvalidArgument:
           return Result::kInvalidArgument;
@@ -821,6 +829,8 @@ class CudaDistancePipeline::Impl final {
       bendConstraintOrder_ = std::move(nextBendOrder);
       bendColorOffsets_ = std::move(nextBendOffsets);
       cutSplitFlags_ = std::move(state.splitFlags);
+      particleActiveFlags_ = std::move(state.particleActiveFlags);
+      lastCutDetails_ = std::move(details);
       ++nextCutId_;
       *outResult = cutResult;
       return Result::kSuccess;
@@ -1100,6 +1110,13 @@ class CudaDistancePipeline::Impl final {
   [[nodiscard]] std::size_t renderVertexCount() const noexcept { return renderVertexCount_; }
   [[nodiscard]] RenderOutputBuffers renderOutputBuffers() const noexcept {
     return RenderOutputBuffers{renderPositions_, renderNormals_, renderVertexCount_};
+  }
+  [[nodiscard]] const CutDetails& lastCutDetails() const noexcept { return lastCutDetails_; }
+  [[nodiscard]] const std::vector<std::uint32_t>& particleActiveFlags() const noexcept {
+    return particleActiveFlags_;
+  }
+  [[nodiscard]] BackendStats backendStats() const noexcept {
+    return backend_ == nullptr ? BackendStats{} : backend_->stats();
   }
   [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
@@ -1580,6 +1597,8 @@ class CudaDistancePipeline::Impl final {
   std::vector<std::uint32_t> bendConstraintOrder_;
   std::vector<std::uint32_t> bendColorOffsets_;
   std::vector<std::uint32_t> cutSplitFlags_;
+  std::vector<std::uint32_t> particleActiveFlags_;
+  CutDetails lastCutDetails_;
   std::uint32_t particleCount_ = 0;
   std::uint32_t initialParticleCount_ = 0;
   std::uint32_t particleCapacity_ = 0;
@@ -1683,6 +1702,16 @@ std::size_t CudaDistancePipeline::renderVertexCount() const noexcept {
 RenderOutputBuffers CudaDistancePipeline::renderOutputBuffers() const noexcept {
   return impl_->renderOutputBuffers();
 }
+
+const CutDetails& CudaDistancePipeline::lastCutDetails() const noexcept {
+  return impl_->lastCutDetails();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::particleActiveFlags() const noexcept {
+  return impl_->particleActiveFlags();
+}
+
+BackendStats CudaDistancePipeline::backendStats() const noexcept { return impl_->backendStats(); }
 
 float CudaDistancePipeline::accumulatedTime() const noexcept { return impl_->accumulatedTime(); }
 

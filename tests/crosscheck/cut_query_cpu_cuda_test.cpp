@@ -18,6 +18,7 @@ namespace {
   config.fixedTimeStep = 1.0F / 120.0F;
   config.solverIterations = 4;
   config.gravity = {0.0F, -0.25F, 0.0F};
+  config.maximumParticleCapacity = 6;
   World world(config);
   const std::array<ParticleDesc, 5> particles{{
       {{0.0F, 0.0F, 0.0F}, {0.125F, 0.0F, 0.0F}, 1.0F},
@@ -67,6 +68,7 @@ void expectStateMatches(const DistancePipelineSnapshot& gpu, const World& cpu, f
   ASSERT_EQ(gpu.previousPositions.size(), cpu.particles().previousPositions().size());
   ASSERT_EQ(gpu.velocities.size(), cpu.particles().velocities().size());
   EXPECT_EQ(gpu.inverseMasses, cpu.particles().invMasses());
+  EXPECT_EQ(gpu.particleActiveFlags, cpu.particles().activeFlags());
   EXPECT_EQ(gpu.clothParticleAIds, cpu.clothDistanceConstraints().particleAIds());
   EXPECT_EQ(gpu.clothParticleBIds, cpu.clothDistanceConstraints().particleBIds());
   EXPECT_EQ(gpu.clothActiveFlags, cpu.clothDistanceConstraints().activeFlags());
@@ -108,6 +110,10 @@ TEST(CutQueryCpuCudaCrosscheck, MatchesCutTopologyStepOneAndSixtyFrames) {
   EXPECT_EQ(cudaCut.firstSplitParticleId, cpuCut.firstSplitParticleId);
   EXPECT_EQ(cpuCut.cutConstraintCount, 2U);
   EXPECT_EQ(cpuCut.splitParticleCount, 1U);
+  EXPECT_EQ(gpu->lastCutDetails().deactivatedConstraintIds,
+            cpu.lastCutDetails().deactivatedConstraintIds);
+  EXPECT_EQ(gpu->lastCutDetails().affectedParticleIds, cpu.lastCutDetails().affectedParticleIds);
+  EXPECT_EQ(gpu->lastCutDetails().activatedParticleIds, cpu.lastCutDetails().activatedParticleIds);
 
   ASSERT_EQ(cpu.step(1.0F / 120.0F), WorldResult::kSuccess);
   ASSERT_EQ(gpu->step(1.0F / 120.0F), Result::kSuccess);

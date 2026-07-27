@@ -83,13 +83,21 @@ namespace {
   const std::size_t renderCount = state.renderParticleAIds.size();
   return state.previousPositions.size() == particleCount &&
          state.velocities.size() == particleCount && state.inverseMasses.size() == particleCount &&
+         state.maximumParticleCount >= particleCount &&
+         state.particleActiveFlags.size() == state.maximumParticleCount &&
          state.clothParticleBIds.size() == clothCount &&
          state.clothActiveFlags.size() == clothCount &&
          state.bendOppositeBIds.size() == bendCount && state.bendEdgeAIds.size() == bendCount &&
          state.bendEdgeBIds.size() == bendCount && state.renderParticleBIds.size() == renderCount &&
          state.renderParticleCIds.size() == renderCount &&
          state.splitFlags.size() == state.initialParticleCount &&
-         particleCount >= state.initialParticleCount;
+         particleCount >= state.initialParticleCount &&
+         std::all_of(state.particleActiveFlags.begin(),
+                     state.particleActiveFlags.begin() + particleCount,
+                     [](std::uint32_t flag) { return flag == 1U; }) &&
+         std::all_of(state.particleActiveFlags.begin() + particleCount,
+                     state.particleActiveFlags.end(),
+                     [](std::uint32_t flag) { return flag == 0U; });
 }
 
 [[nodiscard]] bool particleIdsAreValid(const RuntimeCutState& state) noexcept {
@@ -200,7 +208,7 @@ bool canonicalizeCutQuery(const CutQuery& query, CutQuery* outCanonical) noexcep
 }
 
 CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId, RuntimeCutState* state,
-                             CutResult* outResult) {
+                             CutResult* outResult, CutDetails* outDetails) {
   if (state == nullptr || outResult == nullptr || !vectorsHaveConsistentSizes(*state) ||
       !particleIdsAreValid(*state)) {
     return CutApplyResult::kInvalidArgument;
@@ -211,12 +219,12 @@ CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId, Runtime
   }
 
   RuntimeCutState replacement = *state;
-  const std::size_t maximumParticleCount =
-      static_cast<std::size_t>(replacement.initialParticleCount) * 2U;
+  const std::size_t maximumParticleCount = replacement.maximumParticleCount;
   replacement.positions.reserve(maximumParticleCount);
   replacement.previousPositions.reserve(maximumParticleCount);
   replacement.velocities.reserve(maximumParticleCount);
   replacement.inverseMasses.reserve(maximumParticleCount);
+  CutDetails details;
   const float radiusSquared = canonical.radius * canonical.radius;
   std::vector<ParticleId> splitCandidates;
   splitCandidates.reserve(replacement.initialParticleCount);
@@ -258,6 +266,10 @@ CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId, Runtime
         endpointDistanceA <= radiusSquared && endpointDistanceB <= radiusSquared;
     if (distanceSquared <= radiusSquared && (crossesSides || liesAlongBlade)) {
       replacement.clothActiveFlags[constraint] = 0;
+      details.deactivatedConstraintIds.push_back(
+          static_cast<ClothDistanceConstraintId>(constraint));
+      details.affectedParticleIds.push_back(particleA);
+      details.affectedParticleIds.push_back(particleB);
       ++cutConstraintCount;
     }
   }
@@ -303,11 +315,17 @@ CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId, Runtime
     }
 
     const auto duplicate = static_cast<ParticleId>(replacement.positions.size());
+    if (replacement.particleActiveFlags[duplicate] != 0U) {
+      return CutApplyResult::kInvalidArgument;
+    }
     replacement.positions.push_back(replacement.positions[source]);
     replacement.previousPositions.push_back(replacement.previousPositions[source]);
     replacement.velocities.push_back(replacement.velocities[source]);
     replacement.inverseMasses.push_back(replacement.inverseMasses[source]);
+    replacement.particleActiveFlags[duplicate] = 1U;
     replacement.splitFlags[source] = 1;
+    details.affectedParticleIds.push_back(source);
+    details.activatedParticleIds.push_back(duplicate);
     ++splitParticleCount;
 
     for (std::size_t constraint = 0; constraint < replacement.clothParticleAIds.size();
@@ -334,8 +352,15 @@ CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId, Runtime
       splitParticleCount,
       splitParticleCount == 0 ? UINT32_MAX : firstSplitParticle,
   };
+  std::sort(details.affectedParticleIds.begin(), details.affectedParticleIds.end());
+  details.affectedParticleIds.erase(
+      std::unique(details.affectedParticleIds.begin(), details.affectedParticleIds.end()),
+      details.affectedParticleIds.end());
   *state = std::move(replacement);
   *outResult = result;
+  if (outDetails != nullptr) {
+    *outDetails = std::move(details);
+  }
   return CutApplyResult::kSuccess;
 }
 
@@ -352,6 +377,7 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   state.previousPositions = particles_.previousPositions_;
   state.velocities = particles_.velocities_;
   state.inverseMasses = particles_.invMasses_;
+  state.particleActiveFlags = particles_.activeFlags_;
   state.clothParticleAIds = clothDistanceConstraints_.particleAIds_;
   state.clothParticleBIds = clothDistanceConstraints_.particleBIds_;
   state.clothActiveFlags = clothDistanceConstraints_.activeFlags_;
@@ -369,10 +395,13 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
     state.initialParticleCount = cutInitialParticleCount_;
     state.splitFlags = cutSplitFlags_;
   }
+  state.maximumParticleCount = static_cast<std::uint32_t>(
+      config_.maximumParticleCapacity != 0 ? config_.maximumParticleCapacity : particles_.size());
 
   CutResult result;
+  CutDetails details;
   const CutApplyResult applyResult =
-      applyCutQuery(query, static_cast<std::uint32_t>(nextCutId_), &state, &result);
+      applyCutQuery(query, static_cast<std::uint32_t>(nextCutId_), &state, &result, &details);
   switch (applyResult) {
     case CutApplyResult::kInvalidArgument:
       return WorldResult::kInvalidArgument;
@@ -406,19 +435,20 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   BendConstraintSchedule nextBendSchedule;
   nextBendSchedule.rebuild(bendParticipants, state.positions.size());
 
-  const bool collisionScratchGrows =
-      config_.particleRadius > 0.0F && state.positions.size() != particles_.size();
-  std::vector<Vec3> nextCollisionPositionScratch;
-  std::vector<SpatialHashEntry> nextCollisionSpatialHashEntries;
-  if (collisionScratchGrows) {
-    nextCollisionPositionScratch.resize(state.positions.size());
-    nextCollisionSpatialHashEntries.resize(state.positions.size());
-  }
-
-  particles_.positions_ = std::move(state.positions);
-  particles_.previousPositions_ = std::move(state.previousPositions);
-  particles_.velocities_ = std::move(state.velocities);
-  particles_.invMasses_ = std::move(state.inverseMasses);
+  // These are the sealed simulation buffers reserved at world construction.
+  // Resize stays within maximumParticleCapacity, then deterministic copies
+  // activate the new prefix without replacing or reallocating those buffers.
+  particles_.positions_.resize(state.positions.size());
+  particles_.previousPositions_.resize(state.previousPositions.size());
+  particles_.velocities_.resize(state.velocities.size());
+  particles_.invMasses_.resize(state.inverseMasses.size());
+  std::copy(state.positions.begin(), state.positions.end(), particles_.positions_.begin());
+  std::copy(state.previousPositions.begin(), state.previousPositions.end(),
+            particles_.previousPositions_.begin());
+  std::copy(state.velocities.begin(), state.velocities.end(), particles_.velocities_.begin());
+  std::copy(state.inverseMasses.begin(), state.inverseMasses.end(), particles_.invMasses_.begin());
+  std::copy(state.particleActiveFlags.begin(), state.particleActiveFlags.end(),
+            particles_.activeFlags_.begin());
   clothDistanceConstraints_.particleAIds_ = std::move(state.clothParticleAIds);
   clothDistanceConstraints_.particleBIds_ = std::move(state.clothParticleBIds);
   clothDistanceConstraints_.activeFlags_ = std::move(state.clothActiveFlags);
@@ -433,10 +463,11 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   renderVertexBindings_.particleCIds_ = std::move(state.renderParticleCIds);
   cutInitialParticleCount_ = state.initialParticleCount;
   cutSplitFlags_ = std::move(state.splitFlags);
+  lastCutDetails_ = std::move(details);
   cutTopologySealed_ = true;
-  if (collisionScratchGrows) {
-    collisionPositionScratch_ = std::move(nextCollisionPositionScratch);
-    collisionSpatialHashEntries_ = std::move(nextCollisionSpatialHashEntries);
+  if (config_.particleRadius > 0.0F) {
+    collisionPositionScratch_.resize(particles_.size());
+    collisionSpatialHashEntries_.resize(particles_.size());
   }
   ++nextCutId_;
   *outResult = result;
