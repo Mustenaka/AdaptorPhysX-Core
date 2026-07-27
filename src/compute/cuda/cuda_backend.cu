@@ -240,6 +240,71 @@ __global__ void evaluateRenderBindingsKernel(
   renderPositions[bindingIndex] = renderPosition;
 }
 
+__global__ void rebuildRenderNormalsKernel(const Vec3* renderPositions,
+                                           const std::uint32_t* triangleVertexIds,
+                                           const std::uint32_t* vertexTriangleOffsets,
+                                           const std::uint32_t* vertexTriangleIds,
+                                           Vec3* renderNormals, std::uint32_t renderVertexCount,
+                                           std::uint32_t triangleCount,
+                                           std::uint32_t* numericalStatus) {
+  const std::size_t vertexIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (vertexIndex >= renderVertexCount || *numericalStatus != 0) {
+    return;
+  }
+
+  Vec3 sum{};
+  const std::uint32_t begin = vertexTriangleOffsets[vertexIndex];
+  const std::uint32_t end = vertexTriangleOffsets[vertexIndex + 1U];
+  for (std::uint32_t adjacencyIndex = begin; adjacencyIndex < end; ++adjacencyIndex) {
+    const std::uint32_t triangleIndex = vertexTriangleIds[adjacencyIndex];
+    if (triangleIndex >= triangleCount) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+    const std::uint32_t vertexA = triangleVertexIds[triangleIndex * 3U];
+    const std::uint32_t vertexB = triangleVertexIds[triangleIndex * 3U + 1U];
+    const std::uint32_t vertexC = triangleVertexIds[triangleIndex * 3U + 2U];
+    if (vertexA >= renderVertexCount || vertexB >= renderVertexCount ||
+        vertexC >= renderVertexCount) {
+      reportNumericalFailure(numericalStatus);
+      return;
+    }
+    const Vec3 a = renderPositions[vertexA];
+    const Vec3 b = renderPositions[vertexB];
+    const Vec3 c = renderPositions[vertexC];
+    const float abX = b.x - a.x;
+    const float abY = b.y - a.y;
+    const float abZ = b.z - a.z;
+    const float acX = c.x - a.x;
+    const float acY = c.y - a.y;
+    const float acZ = c.z - a.z;
+    const Vec3 face{
+        abY * acZ - abZ * acY,
+        abZ * acX - abX * acZ,
+        abX * acY - abY * acX,
+    };
+    sum = Vec3{sum.x + face.x, sum.y + face.y, sum.z + face.z};
+  }
+
+  const float squaredLength = sum.x * sum.x + sum.y * sum.y + sum.z * sum.z;
+  if (!isfinite(squaredLength)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  if (squaredLength == 0.0F) {
+    renderNormals[vertexIndex] = Vec3{};
+    return;
+  }
+  const float inverseLength = 1.0F / sqrtf(squaredLength);
+  const Vec3 normal{sum.x * inverseLength, sum.y * inverseLength, sum.z * inverseLength};
+  if (!isFiniteVec3(normal)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  // Each render vertex is the unique writer; incident triangles are CSR-sorted.
+  renderNormals[vertexIndex] = normal;
+}
+
 __global__ void updateVelocityKernel(const Vec3* positions, const Vec3* previousPositions,
                                      Vec3* velocities, const float* inverseMasses,
                                      std::uint32_t particleCount, float inverseDeltaTime,
@@ -1207,6 +1272,8 @@ class CudaBackend final : public Backend {
         return dispatchClassifyClothTears(dispatch);
       case KernelId::kEvaluateRenderBindings:
         return dispatchEvaluateRenderBindings(dispatch);
+      case KernelId::kRebuildRenderNormals:
+        return dispatchRebuildRenderNormals(dispatch);
     }
     return Result::kUnsupported;
   }
@@ -1545,6 +1612,55 @@ class CudaBackend final : public Backend {
     evaluateRenderBindingsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, particleAIds, particleBIds, particleCIds, weightsA, weightsB, weightsC,
         renderPositions, arguments.particleCount, arguments.bindingCount, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchRebuildRenderNormals(const DispatchDesc& dispatch) noexcept {
+    RebuildRenderNormalsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments) ||
+        !hasLaunchCoverage(dispatch, arguments.renderVertexCount) ||
+        !areDistinct(arguments.renderPositions, arguments.triangleVertexIds,
+                     arguments.vertexTriangleOffsets, arguments.vertexTriangleIds,
+                     arguments.renderNormals, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* renderPositions = nullptr;
+    const std::uint32_t* triangleVertexIds = nullptr;
+    const std::uint32_t* vertexTriangleOffsets = nullptr;
+    const std::uint32_t* vertexTriangleIds = nullptr;
+    Vec3* renderNormals = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result =
+        resolveConst(arguments.renderPositions, arguments.renderVertexCount, &renderPositions);
+    if (result == Result::kSuccess) {
+      result =
+          resolveConst(arguments.triangleVertexIds,
+                       static_cast<std::size_t>(arguments.triangleCount) * 3U, &triangleVertexIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.vertexTriangleOffsets,
+                            static_cast<std::size_t>(arguments.renderVertexCount) + 1U,
+                            &vertexTriangleOffsets);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          resolveConst(arguments.vertexTriangleIds,
+                       static_cast<std::size_t>(arguments.triangleCount) * 3U, &vertexTriangleIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.renderNormals, arguments.renderVertexCount, &renderNormals);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    rebuildRenderNormalsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        renderPositions, triangleVertexIds, vertexTriangleOffsets, vertexTriangleIds, renderNormals,
+        arguments.renderVertexCount, arguments.triangleCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 

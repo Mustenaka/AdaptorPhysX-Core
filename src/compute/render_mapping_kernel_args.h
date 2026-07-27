@@ -20,4 +20,15 @@ struct EvaluateRenderBindingsKernelArgs final {
   std::uint32_t bindingCount = 0;
 };
 
+struct RebuildRenderNormalsKernelArgs final {
+  Buffer renderPositions{};
+  Buffer triangleVertexIds{};
+  Buffer vertexTriangleOffsets{};
+  Buffer vertexTriangleIds{};
+  Buffer renderNormals{};
+  Buffer numericalStatus{};
+  std::uint32_t renderVertexCount = 0;
+  std::uint32_t triangleCount = 0;
+};
+
 }  // namespace apx::compute

@@ -15,7 +15,11 @@ static_assert(noexcept(apxAddClothDistanceConstraints(nullptr, nullptr, 0, nullp
 static_assert(noexcept(apxAddBendConstraints(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxGetBrokenClothDistanceConstraintIds(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxSetRenderVertexBindings(nullptr, nullptr, 0)));
+static_assert(noexcept(apxBindRenderVertices(nullptr, nullptr, 0, nullptr, 0)));
+static_assert(noexcept(apxGetRenderVertexBindings(nullptr, nullptr, 0, nullptr)));
+static_assert(noexcept(apxSetRenderTriangles(nullptr, nullptr, 0)));
 static_assert(noexcept(apxGetRenderVertexPositions(nullptr, nullptr, 0, nullptr)));
+static_assert(noexcept(apxGetRenderVertexNormals(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxCut(nullptr, nullptr, nullptr)));
 static_assert(noexcept(apxSetColliderProxies(nullptr, nullptr, 0)));
 static_assert(noexcept(apxStep(nullptr, 0.0F)));

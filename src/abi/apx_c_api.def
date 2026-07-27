@@ -9,7 +9,11 @@ EXPORTS
   apxAddBendConstraints
   apxGetBrokenClothDistanceConstraintIds
   apxSetRenderVertexBindings
+  apxBindRenderVertices
+  apxGetRenderVertexBindings
+  apxSetRenderTriangles
   apxGetRenderVertexPositions
+  apxGetRenderVertexNormals
   apxCut
   apxSetColliderProxies
   apxStep

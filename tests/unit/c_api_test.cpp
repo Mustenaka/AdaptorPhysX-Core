@@ -297,7 +297,7 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
   EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
-  EXPECT_EQ(APX_ABI_VERSION_MINOR, 3U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 4U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -487,6 +487,53 @@ TEST(CApiTearing, CudaQueryIsCumulativeStableAndCapacityChecked) {
 
 TEST(CApiDualGridMapping, CpuQueryIsStableAndCapacityChecked) {
   expectRenderMappingQueryContract(APX_BACKEND_CPU);
+}
+
+TEST(CApiDualGridMapping, AutoBindingIsSerializableAndNormalsUseCallerOwnedBuffers) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.gravity = {};
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 3> particles{{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{2.0F, 0.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{0.0F, 2.0F, 0.0F}, ApxVec3{}, 0.0F},
+  }};
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles.data(), 3, &firstId), APX_RESULT_SUCCESS);
+  const std::array<ApxVec3, 3> renderRest{{
+      {0.0F, 0.0F, 0.0F},
+      {2.0F, 0.0F, 0.0F},
+      {0.0F, 2.0F, 0.0F},
+  }};
+  const std::array<std::uint32_t, 3> simulationTriangle{{0, 1, 2}};
+  ASSERT_EQ(apxBindRenderVertices(world.handle, renderRest.data(), 3, simulationTriangle.data(), 1),
+            APX_RESULT_SUCCESS);
+
+  std::uint32_t count = UINT32_MAX;
+  ASSERT_EQ(apxGetRenderVertexBindings(world.handle, nullptr, 0, &count), APX_RESULT_SUCCESS);
+  ASSERT_EQ(count, 3U);
+  std::array<ApxRenderVertexBindingDesc, 3> serialized{};
+  ASSERT_EQ(apxGetRenderVertexBindings(world.handle, serialized.data(), 2, &count),
+            APX_RESULT_CAPACITY_EXCEEDED);
+  ASSERT_EQ(count, 3U);
+  ASSERT_EQ(apxGetRenderVertexBindings(world.handle, serialized.data(), 3, &count),
+            APX_RESULT_SUCCESS);
+  EXPECT_FLOAT_EQ(serialized[0].weightA, 1.0F);
+  EXPECT_FLOAT_EQ(serialized[1].weightB, 1.0F);
+  EXPECT_FLOAT_EQ(serialized[2].weightC, 1.0F);
+
+  const std::array<std::uint32_t, 3> renderTriangle{{0, 1, 2}};
+  ASSERT_EQ(apxSetRenderTriangles(world.handle, renderTriangle.data(), 1), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(world.handle, 1.0F / 120.0F), APX_RESULT_SUCCESS);
+  std::array<ApxVec3, 3> normals{};
+  ASSERT_EQ(apxGetRenderVertexNormals(world.handle, normals.data(), 3, &count), APX_RESULT_SUCCESS);
+  ASSERT_EQ(count, 3U);
+  for (const ApxVec3& normal : normals) {
+    EXPECT_FLOAT_EQ(normal.x, 0.0F);
+    EXPECT_FLOAT_EQ(normal.y, 0.0F);
+    EXPECT_FLOAT_EQ(normal.z, 1.0F);
+  }
 }
 
 #if APX_TEST_HAS_CUDA

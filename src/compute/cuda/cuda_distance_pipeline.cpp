@@ -55,6 +55,7 @@ class CudaDistancePipeline::Impl final {
         source.clothDistanceConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
         source.bendConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
         source.renderVertexBindings().size() > std::numeric_limits<std::uint32_t>::max() ||
+        source.renderTriangles().triangleCount() > std::numeric_limits<std::uint32_t>::max() ||
         source.colliderProxies().size() > std::numeric_limits<std::uint32_t>::max()) {
       return Result::kInvalidArgument;
     }
@@ -74,6 +75,7 @@ class CudaDistancePipeline::Impl final {
     clothConstraintCount_ = static_cast<std::uint32_t>(source.clothDistanceConstraints().size());
     bendConstraintCount_ = static_cast<std::uint32_t>(source.bendConstraints().size());
     renderVertexCount_ = static_cast<std::uint32_t>(source.renderVertexBindings().size());
+    renderTriangleCount_ = static_cast<std::uint32_t>(source.renderTriangles().triangleCount());
     proxyCount_ = static_cast<std::uint32_t>(source.colliderProxies().size());
     particleRadius_ = source.config().particleRadius;
     collisionInverseCellWidth_ = source.collisionInverseCellWidth();
@@ -266,6 +268,21 @@ class CudaDistancePipeline::Impl final {
       result = allocateAndUpload(source.renderVertexPositions(), &renderPositions_);
     }
     if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.renderTriangles().triangleVertexIds(),
+                                 &renderTriangleVertexIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.renderTriangles().vertexTriangleOffsets(),
+                                 &renderVertexTriangleOffsets_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.renderTriangles().vertexTriangleIds(),
+                                 &renderVertexTriangleIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.renderVertexNormals(), &renderNormals_);
+    }
+    if (result == Result::kSuccess) {
       result = allocateAndUpload(source.colliderProxies(), &colliderProxies_);
     }
     if (result == Result::kSuccess && particleRadius_ > 0.0F && particleCount_ != 0) {
@@ -421,6 +438,11 @@ class CudaDistancePipeline::Impl final {
       snapshot.renderWeightsB.resize(renderVertexCount_);
       snapshot.renderWeightsC.resize(renderVertexCount_);
       snapshot.renderPositions.resize(renderVertexCount_);
+      snapshot.renderTriangleVertexIds.resize(static_cast<std::size_t>(renderTriangleCount_) * 3U);
+      snapshot.renderVertexTriangleOffsets.resize(
+          renderTriangleCount_ == 0 ? 0U : static_cast<std::size_t>(renderVertexCount_) + 1U);
+      snapshot.renderVertexTriangleIds.resize(static_cast<std::size_t>(renderTriangleCount_) * 3U);
+      snapshot.renderNormals.resize(renderVertexCount_);
     } catch (const std::bad_alloc&) {
       return Result::kOutOfMemory;
     } catch (...) {
@@ -549,6 +571,18 @@ class CudaDistancePipeline::Impl final {
     if (result == Result::kSuccess) {
       result = downloadBuffer(renderPositions_, &snapshot.renderPositions);
     }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(renderTriangleVertexIds_, &snapshot.renderTriangleVertexIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(renderVertexTriangleOffsets_, &snapshot.renderVertexTriangleOffsets);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(renderVertexTriangleIds_, &snapshot.renderVertexTriangleIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(renderNormals_, &snapshot.renderNormals);
+    }
     if (result != Result::kSuccess) {
       return setTerminal(result);
     }
@@ -603,6 +637,30 @@ class CudaDistancePipeline::Impl final {
       return setTerminal(result);
     }
     *outPositions = std::move(positions);
+    return Result::kSuccess;
+  }
+
+  [[nodiscard]] Result downloadRenderNormals(std::vector<Vec3>* outNormals) noexcept {
+    if (outNormals == nullptr || backend_ == nullptr) {
+      return Result::kInvalidArgument;
+    }
+    const Result synchronizationResult = synchronizeAndCheckNumericalStatus();
+    if (synchronizationResult != Result::kSuccess) {
+      return synchronizationResult;
+    }
+    std::vector<Vec3> normals;
+    try {
+      normals.resize(renderVertexCount_);
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+    const Result result = downloadBuffer(renderNormals_, &normals);
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+    *outNormals = std::move(normals);
     return Result::kSuccess;
   }
 
@@ -1040,6 +1098,9 @@ class CudaDistancePipeline::Impl final {
   [[nodiscard]] std::size_t clothConstraintCount() const noexcept { return clothConstraintCount_; }
   [[nodiscard]] std::size_t bendConstraintCount() const noexcept { return bendConstraintCount_; }
   [[nodiscard]] std::size_t renderVertexCount() const noexcept { return renderVertexCount_; }
+  [[nodiscard]] RenderOutputBuffers renderOutputBuffers() const noexcept {
+    return RenderOutputBuffers{renderPositions_, renderNormals_, renderVertexCount_};
+  }
   [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
     return completedSubstepCount_;
@@ -1443,6 +1504,14 @@ class CudaDistancePipeline::Impl final {
       };
       result = enqueue(KernelId::kEvaluateRenderBindings, renderArguments, renderVertexCount_);
     }
+    if (result == Result::kSuccess && renderVertexCount_ != 0 && renderTriangleCount_ != 0) {
+      const RebuildRenderNormalsKernelArgs normalArguments{
+          renderPositions_,         renderTriangleVertexIds_, renderVertexTriangleOffsets_,
+          renderVertexTriangleIds_, renderNormals_,           numericalStatus_,
+          renderVertexCount_,       renderTriangleCount_,
+      };
+      result = enqueue(KernelId::kRebuildRenderNormals, normalArguments, renderVertexCount_);
+    }
     return result;
   }
 
@@ -1491,6 +1560,10 @@ class CudaDistancePipeline::Impl final {
   Buffer renderWeightsB_{};
   Buffer renderWeightsC_{};
   Buffer renderPositions_{};
+  Buffer renderTriangleVertexIds_{};
+  Buffer renderVertexTriangleOffsets_{};
+  Buffer renderVertexTriangleIds_{};
+  Buffer renderNormals_{};
   Buffer collisionScratchPositions_{};
   Buffer unsortedSpatialKeys_{};
   Buffer unsortedSpatialValues_{};
@@ -1514,6 +1587,7 @@ class CudaDistancePipeline::Impl final {
   std::uint32_t clothConstraintCount_ = 0;
   std::uint32_t bendConstraintCount_ = 0;
   std::uint32_t renderVertexCount_ = 0;
+  std::uint32_t renderTriangleCount_ = 0;
   std::uint32_t proxyCount_ = 0;
   float particleRadius_ = 0.0F;
   float collisionInverseCellWidth_ = 0.0F;
@@ -1570,6 +1644,10 @@ Result CudaDistancePipeline::downloadRenderPositions(std::vector<Vec3>* outPosit
   return impl_->downloadRenderPositions(outPositions);
 }
 
+Result CudaDistancePipeline::downloadRenderNormals(std::vector<Vec3>* outNormals) noexcept {
+  return impl_->downloadRenderNormals(outNormals);
+}
+
 Result CudaDistancePipeline::cut(const CutQuery& query, CutResult* outResult) noexcept {
   return impl_->cut(query, outResult);
 }
@@ -1600,6 +1678,10 @@ std::size_t CudaDistancePipeline::bendConstraintCount() const noexcept {
 
 std::size_t CudaDistancePipeline::renderVertexCount() const noexcept {
   return impl_->renderVertexCount();
+}
+
+RenderOutputBuffers CudaDistancePipeline::renderOutputBuffers() const noexcept {
+  return impl_->renderOutputBuffers();
 }
 
 float CudaDistancePipeline::accumulatedTime() const noexcept { return impl_->accumulatedTime(); }

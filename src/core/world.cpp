@@ -222,7 +222,11 @@ WorldResult World::runFixedSubstepCpu() noexcept {
   if (result != WorldResult::kSuccess) {
     return result;
   }
-  return evaluateRenderVertexBindingsCpu();
+  result = evaluateRenderVertexBindingsCpu();
+  if (result != WorldResult::kSuccess) {
+    return result;
+  }
+  return rebuildRenderVertexNormalsCpu();
 }
 
 WorldResult World::step(float frameDeltaTime, std::uint32_t* outCompletedSubsteps) noexcept {

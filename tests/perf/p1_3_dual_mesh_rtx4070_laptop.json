@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "benchmark": "p1_3_dual_mesh_cloth_bend_100k",
+  "captured_date": "2026-07-27",
+  "tested_commit": "5771d39ebb6ff76f6e27e4c61a9afe33f24a1857",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "driver": "596.49",
+    "compute_capability": "8.9"
+  },
+  "toolchain": {
+    "cuda": "12.6.20",
+    "cuda_architecture": "sm_89",
+    "msvc": "19.44.35226",
+    "cmake": "3.30.2",
+    "generator": "Ninja 1.12.1",
+    "configuration": "Release"
+  },
+  "workload": {
+    "particles": 100000,
+    "cloth_constraints": 298701,
+    "bend_constraints": 297405,
+    "render_vertices": 100000,
+    "render_triangles": 198702,
+    "substeps_per_frame": 2,
+    "solver_iterations": 8,
+    "warmup_frames_per_window": 120,
+    "sample_frames_per_window": 600
+  },
+  "methodology": {
+    "window_count": 5,
+    "process_isolation": "one benchmark process per window",
+    "selection": "maximum per-window median",
+    "resident_scope": "step+sync including GPU render position and normal rebuild",
+    "readback_scope": "two sync points plus position and normal downloads (2400000 bytes)"
+  },
+  "observations": [
+    { "id": "k5-1", "median_ms": 3.8519, "p95_ms": 5.4815, "readback_median_ms": 0.8122 },
+    { "id": "k5-2", "median_ms": 3.9178, "p95_ms": 5.6061, "readback_median_ms": 0.8234 },
+    { "id": "k5-3", "median_ms": 4.2326, "p95_ms": 5.7084, "readback_median_ms": 0.8295 },
+    { "id": "k5-4", "median_ms": 4.4312, "p95_ms": 5.8276, "readback_median_ms": 0.8831 },
+    { "id": "k5-5", "median_ms": 4.0594, "p95_ms": 5.4286, "readback_median_ms": 0.8691 }
+  ],
+  "result": {
+    "selected_window": "k5-4",
+    "resident_median_ms": 4.4312,
+    "resident_p95_ms": 5.8276,
+    "readback_conservative_median_ms": 0.8831,
+    "median_gate_ms_inclusive": 8.0,
+    "p95_gate_ms_exclusive": 16.667,
+    "passed": true
+  }
+}

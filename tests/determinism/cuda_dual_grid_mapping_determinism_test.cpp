@@ -63,6 +63,8 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
       {1, 2, 3, 0.0F, 0.0F, 1.0F},
   }};
   EXPECT_EQ(world.setRenderVertexBindings(bindings.data(), bindings.size()), WorldResult::kSuccess);
+  const std::array<RenderVertexId, 9> triangles{{0, 1, 2, 2, 1, 3, 2, 3, 4}};
+  EXPECT_EQ(world.setRenderTriangles(triangles.data(), 3), WorldResult::kSuccess);
   return world;
 }
 
@@ -79,6 +81,10 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   hashVector(hash, snapshot.renderWeightsB);
   hashVector(hash, snapshot.renderWeightsC);
   hashVector(hash, snapshot.renderPositions);
+  hashVector(hash, snapshot.renderTriangleVertexIds);
+  hashVector(hash, snapshot.renderVertexTriangleOffsets);
+  hashVector(hash, snapshot.renderVertexTriangleIds);
+  hashVector(hash, snapshot.renderNormals);
   return hash;
 }
 

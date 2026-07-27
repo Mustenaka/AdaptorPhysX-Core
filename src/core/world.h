@@ -76,6 +76,12 @@ class World final {
   [[nodiscard]] const std::vector<Vec3>& renderVertexPositions() const noexcept {
     return renderVertexPositions_;
   }
+  [[nodiscard]] const RenderTriangleSet& renderTriangles() const noexcept {
+    return renderTriangles_;
+  }
+  [[nodiscard]] const std::vector<Vec3>& renderVertexNormals() const noexcept {
+    return renderVertexNormals_;
+  }
   [[nodiscard]] float collisionInverseCellWidth() const noexcept {
     return collisionInverseCellWidth_;
   }
@@ -104,6 +110,12 @@ class World final {
                                                BendConstraintId* outFirstConstraintId);
   [[nodiscard]] WorldResult setRenderVertexBindings(const RenderVertexBindingDesc* bindings,
                                                     std::size_t count);
+  [[nodiscard]] WorldResult bindRenderVertices(const Vec3* renderRestPositions,
+                                               std::size_t renderVertexCount,
+                                               const ParticleId* simulationTriangleParticleIds,
+                                               std::size_t simulationTriangleCount);
+  [[nodiscard]] WorldResult setRenderTriangles(const RenderVertexId* triangleVertexIds,
+                                               std::size_t triangleCount);
   [[nodiscard]] WorldResult cut(const CutQuery& query, CutResult* outResult);
   [[nodiscard]] std::vector<ClothDistanceConstraintId> brokenClothDistanceConstraintIds() const;
 
@@ -125,6 +137,7 @@ class World final {
   [[nodiscard]] WorldResult solveClothDistanceConstraintsCpu() noexcept;
   [[nodiscard]] WorldResult solveBendConstraintsCpu() noexcept;
   [[nodiscard]] WorldResult evaluateRenderVertexBindingsCpu() noexcept;
+  [[nodiscard]] WorldResult rebuildRenderVertexNormalsCpu() noexcept;
 
   // Adds frame time to the accumulator and runs only complete fixed substeps.
   // The optional output is written only on success.
@@ -158,6 +171,8 @@ class World final {
   BendConstraintSchedule bendConstraintSchedule_;
   RenderVertexBindingSet renderVertexBindings_;
   std::vector<Vec3> renderVertexPositions_;
+  RenderTriangleSet renderTriangles_;
+  std::vector<Vec3> renderVertexNormals_;
   std::vector<ColliderProxy> colliderProxies_;
   std::vector<Vec3> collisionPositionScratch_;
   std::vector<SpatialHashEntry> collisionSpatialHashEntries_;
