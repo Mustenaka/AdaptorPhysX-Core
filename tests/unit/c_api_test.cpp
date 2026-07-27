@@ -86,6 +86,17 @@ void expectTerminalNumericalFailure(ApxBackendKind backend) {
             APX_RESULT_NUMERICAL_FAILURE);
   EXPECT_EQ(firstConstraintId, 29U);
 
+  const ApxClothDistanceConstraintDesc clothConstraint{0,    1,    1.0F,
+                                                       0.0F, 2.0F, APX_CLOTH_DIRECTION_WARP};
+  firstConstraintId = 31;
+  EXPECT_EQ(apxAddClothDistanceConstraints(world.handle, &clothConstraint, 1, &firstConstraintId),
+            APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(firstConstraintId, 31U);
+  std::uint32_t brokenCount = 37;
+  EXPECT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, nullptr, 0, &brokenCount),
+            APX_RESULT_NUMERICAL_FAILURE);
+  EXPECT_EQ(brokenCount, 37U);
+
   ApxColliderProxy plane{};
   plane.type = APX_COLLIDER_PLANE;
   plane.data0.y = 1.0F;
@@ -102,6 +113,8 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(apxGetAbiVersion(&major, &minor), APX_RESULT_SUCCESS);
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
+  EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 1U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -231,6 +244,52 @@ TEST(CApiBatches, RejectsInvalidInputAtomicallyAndKeepsOutputs) {
   firstId = 12;
   EXPECT_EQ(apxAddParticles(world.handle, nullptr, 0, &firstId), APX_RESULT_SUCCESS);
   EXPECT_EQ(firstId, 0U);
+}
+
+TEST(CApiClothBend, AddsStrictlyAdditiveDescriptorsAndReturnsStableEmptyBrokenSet) {
+  WorldOwner world = createCpuWorld();
+  const ApxParticleDesc particles[]{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{}, 1.0F},
+      {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{}, 1.0F},
+      {ApxVec3{0.0F, 1.0F, 0.0F}, ApxVec3{}, 1.0F},
+      {ApxVec3{1.0F, -1.0F, 0.0F}, ApxVec3{}, 1.0F},
+  };
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles, 4, &firstId), APX_RESULT_SUCCESS);
+  ASSERT_EQ(firstId, 0U);
+
+  const ApxClothDistanceConstraintDesc cloth{0, 1, 1.0F, 1.0e-4F, 1.5F, APX_CLOTH_DIRECTION_WARP};
+  firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddClothDistanceConstraints(world.handle, &cloth, 1, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 0U);
+
+  const ApxBendConstraintDesc bend{
+      2, 3, 0, 1, 0, 1.0e-3F,
+  };
+  firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddBendConstraints(world.handle, &bend, 1, &firstId), APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstId, 0U);
+
+  std::uint32_t brokenCount = UINT32_MAX;
+  EXPECT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, nullptr, 0, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 0U);
+  std::uint32_t sentinel = 77;
+  brokenCount = UINT32_MAX;
+  EXPECT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, &sentinel, 1, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 0U);
+  EXPECT_EQ(sentinel, 77U);
+
+  const ApxClothDistanceConstraintDesc invalid{0, 1, 0.0F, 0.0F, 1.5F, APX_CLOTH_DIRECTION_WARP};
+  firstId = 91;
+  EXPECT_EQ(apxAddClothDistanceConstraints(world.handle, &invalid, 1, &firstId),
+            APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(firstId, 91U);
+  brokenCount = 83;
+  EXPECT_EQ(apxGetBrokenClothDistanceConstraintIds(world.handle, nullptr, 1, &brokenCount),
+            APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(brokenCount, 83U);
 }
 
 TEST(CApiMap, EnforcesSingleReadOnlySnapshotAndBlocksMutation) {

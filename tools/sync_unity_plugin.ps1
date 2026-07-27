@@ -51,11 +51,14 @@ function Assert-Exports {
             Sort-Object
     )
     $expected = @(
+        "apxAddBendConstraints",
+        "apxAddClothDistanceConstraints",
         "apxAddDistanceConstraints",
         "apxAddParticles",
         "apxCreateWorld",
         "apxDestroyWorld",
         "apxGetAbiVersion",
+        "apxGetBrokenClothDistanceConstraintIds",
         "apxMapParticleBuffer",
         "apxSetColliderProxies",
         "apxStep",
@@ -153,6 +156,29 @@ try {
     $unityRoot = Join-Path $superprojectRoot "AdaptorPhysX"
     $pluginDirectory = Join-Path $unityRoot "Assets\Plugins\AdaptorPhysX\x86_64"
 
+    $nativeCommit = (& git.exe -C $repoRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($nativeCommit)) {
+        throw "Unable to resolve native source commit"
+    }
+    $nativeDirty = @(& git.exe -C $repoRoot status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to inspect native worktree"
+    }
+    Write-Host "native source baseline: $nativeCommit"
+    Write-Host "native dirty entries: $($nativeDirty.Count)"
+    if ($nativeDirty.Count -ne 0) {
+        Write-Warning "Native worktree is dirty; refusing to package uncommitted source."
+        throw "Native worktree must be clean before Unity plugin sync"
+    }
+
+    $unityDirty = @(& git.exe -C $unityRoot status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to inspect Unity worktree"
+    }
+    if ($unityDirty.Count -ne 0) {
+        throw "Unity worktree must be clean before Unity plugin sync"
+    }
+
     if (-not (Test-Path -LiteralPath $pluginDirectory -PathType Container)) {
         throw "Unity plugin directory was not found at $pluginDirectory"
     }
@@ -248,6 +274,9 @@ try {
 
         Write-Host "adaptorphysx.dll SHA-256: $libraryHash"
         Write-Host "cudart64_12.dll SHA-256: $cudaRuntimeHash"
+        Write-Host "- native source baseline: ``$nativeCommit``"
+        Write-Host "- current packaged SHA-256: ``$libraryHash`` (``adaptorphysx.dll``)"
+        Write-Host "- current packaged SHA-256: ``$cudaRuntimeHash`` (``cudart64_12.dll``)"
         Write-Host "Unity plugin sync completed successfully."
     } finally {
         Assert-MetaHashes -ExpectedHashes $metaHashes

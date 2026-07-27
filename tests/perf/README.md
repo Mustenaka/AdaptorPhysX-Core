@@ -64,3 +64,22 @@ why percentage deltas on this laptop are review context only.
 
 See `phase0_dl5_rtx4070_laptop.json` for raw observations, provenance, and the
 selection rule.
+
+## Phase 1 cloth and bend workload
+
+`cuda_cloth_bend_100k_benchmark_test.cpp` uses a separate fixed Phase 1
+workload. It does not replace or relax the DL-5 pure-distance gate:
+
+- 400 x 250 = 100,000 particles;
+- 298,701 cloth distance constraints (warp, weft, and both shear diagonals);
+- 297,405 isometric bend constraints;
+- fixed top row, fixed dt 1/120 s;
+- two substeps per frame and eight solver iterations;
+- collision disabled and GPU-resident state;
+- 120 warmup frames followed by 600 measured frames;
+- construction and uploads excluded; timing covers `step` plus `sync`.
+
+The benchmark independently enforces median <= 8 ms and nearest-rank
+p95 < 16.667 ms. Capture at least five separate processes and retain all
+windows in `phase1_cloth_bend_rtx4070_laptop.json`; the conservative reported
+observation is the maximum per-window median and the p95 from that same window.

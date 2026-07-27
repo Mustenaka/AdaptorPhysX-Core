@@ -74,8 +74,15 @@ WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constrai
   // failure must not leave appended constraints paired with the old schedule.
   DistanceConstraintSet nextConstraints = distanceConstraints_;
   nextConstraints.appendValidated(constraints, count);
+  std::vector<std::vector<ParticleId>> participants(nextConstraints.size());
+  for (std::size_t index = 0; index < nextConstraints.size(); ++index) {
+    participants[index] = {
+        nextConstraints.particleAIds()[index],
+        nextConstraints.particleBIds()[index],
+    };
+  }
   DistanceConstraintSchedule nextSchedule;
-  nextSchedule.rebuild(nextConstraints, particles_.size());
+  nextSchedule.rebuild(participants, particles_.size());
 
   distanceConstraints_ = std::move(nextConstraints);
   distanceConstraintSchedule_ = std::move(nextSchedule);
@@ -86,14 +93,25 @@ WorldResult World::addDistanceConstraints(const DistanceConstraintDesc* constrai
 void World::beginDistanceConstraintSubstep() noexcept {
   if (numericallyValid_) {
     distanceConstraints_.resetLambdas();
+    clothDistanceConstraints_.resetLambdas();
+    bendConstraints_.resetLambdas();
   }
 }
 
 WorldResult World::solveDistanceConstraintCpu(DistanceConstraintId constraintId) noexcept {
   const std::size_t index = static_cast<std::size_t>(constraintId);
+  return solveDistanceXpbdCpu(
+      distanceConstraints_.particleAIds_[index], distanceConstraints_.particleBIds_[index],
+      distanceConstraints_.restLengths_[index], distanceConstraints_.compliances_[index],
+      &distanceConstraints_.lambdas_[index]);
+}
+
+WorldResult World::solveDistanceXpbdCpu(ParticleId particleAId, ParticleId particleBId,
+                                        float restLength, float compliance,
+                                        float* lambda) noexcept {
   const float deltaTimeSquared = config_.fixedTimeStep * config_.fixedTimeStep;
-  const auto particleA = static_cast<std::size_t>(distanceConstraints_.particleAIds_[index]);
-  const auto particleB = static_cast<std::size_t>(distanceConstraints_.particleBIds_[index]);
+  const auto particleA = static_cast<std::size_t>(particleAId);
+  const auto particleB = static_cast<std::size_t>(particleBId);
   Vec3& positionA = particles_.positions_[particleA];
   Vec3& positionB = particles_.positions_[particleB];
 
@@ -113,7 +131,7 @@ WorldResult World::solveDistanceConstraintCpu(DistanceConstraintId constraintId)
   const Vec3 normal{delta.x / distance, delta.y / distance, delta.z / distance};
   const float inverseMassA = particles_.invMasses_[particleA];
   const float inverseMassB = particles_.invMasses_[particleB];
-  const float alphaTilde = distanceConstraints_.compliances_[index] / deltaTimeSquared;
+  const float alphaTilde = compliance / deltaTimeSquared;
   const float denominator = inverseMassA + inverseMassB + alphaTilde;
   if (!std::isfinite(alphaTilde) || !std::isfinite(denominator)) {
     return poisonNumerically();
@@ -123,8 +141,8 @@ WorldResult World::solveDistanceConstraintCpu(DistanceConstraintId constraintId)
     return WorldResult::kSuccess;
   }
 
-  const float constraintValue = distance - distanceConstraints_.restLengths_[index];
-  const float previousLambda = distanceConstraints_.lambdas_[index];
+  const float constraintValue = distance - restLength;
+  const float previousLambda = *lambda;
   // clang-format off
   // NOTE(needs-decision): 遗留 job 质量约定与标准 XPBD 不一致,native 采用标准 invMass 公式,详见 kickoff
   // clang-format on
@@ -145,7 +163,7 @@ WorldResult World::solveDistanceConstraintCpu(DistanceConstraintId constraintId)
     return poisonNumerically();
   }
 
-  distanceConstraints_.lambdas_[index] = nextLambda;
+  *lambda = nextLambda;
   if (inverseMassA > 0.0F) {
     positionA = nextPositionA;
   }

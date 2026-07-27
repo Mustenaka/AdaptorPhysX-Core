@@ -1,30 +1,37 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
-#include "core/constraints/distance_constraint.h"
+#include "core/particles.h"
 
 namespace apx {
 
-using DistanceConstraintColorGroup = std::vector<DistanceConstraintId>;
+using ConstraintId = std::uint32_t;
+using ConstraintColorGroup = std::vector<ConstraintId>;
 
-// Stable greedy coloring of the distance-constraint graph. Constraints are
-// visited by insertion ID, assigned the smallest available color, and kept in
-// ascending ID order inside each color group.
-class DistanceConstraintSchedule final {
+// Engine-neutral stable-greedy coloring. Callers provide each constraint's
+// participants in stable ID order. The builder never consults active state, so
+// topology state changes cannot reorder an existing schedule.
+class ConstraintSchedule final {
  public:
   [[nodiscard]] std::size_t colorCount() const noexcept { return colorGroups_.size(); }
-  [[nodiscard]] const std::vector<DistanceConstraintColorGroup>& colorGroups() const noexcept {
+  [[nodiscard]] const std::vector<ConstraintColorGroup>& colorGroups() const noexcept {
     return colorGroups_;
   }
 
  private:
   friend class World;
 
-  void rebuild(const DistanceConstraintSet& constraints, std::size_t particleCount);
+  void rebuild(const std::vector<std::vector<ParticleId>>& participants, std::size_t particleCount);
 
-  std::vector<DistanceConstraintColorGroup> colorGroups_;
+  std::vector<ConstraintColorGroup> colorGroups_;
 };
+
+using DistanceConstraintColorGroup = ConstraintColorGroup;
+using DistanceConstraintSchedule = ConstraintSchedule;
+using ClothDistanceConstraintSchedule = ConstraintSchedule;
+using BendConstraintSchedule = ConstraintSchedule;
 
 }  // namespace apx

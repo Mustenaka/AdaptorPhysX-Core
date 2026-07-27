@@ -199,6 +199,14 @@ WorldResult World::runFixedSubstepCpu() noexcept {
     if (result != WorldResult::kSuccess) {
       return result;
     }
+    result = solveClothDistanceConstraintsCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
+    result = solveBendConstraintsCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
     result = solveCollisionsCpu();
     if (result != WorldResult::kSuccess) {
       return result;

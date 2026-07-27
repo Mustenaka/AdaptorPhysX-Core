@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "compute/bend_kernel_args.h"
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
@@ -47,6 +48,8 @@ class CudaDistancePipeline::Impl final {
     if (!source.isNumericallyValid() ||
         source.particles().size() > std::numeric_limits<std::uint32_t>::max() ||
         source.distanceConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
+        source.clothDistanceConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
+        source.bendConstraints().size() > std::numeric_limits<std::uint32_t>::max() ||
         source.colliderProxies().size() > std::numeric_limits<std::uint32_t>::max()) {
       return Result::kInvalidArgument;
     }
@@ -59,6 +62,8 @@ class CudaDistancePipeline::Impl final {
     config_ = source.config();
     particleCount_ = static_cast<std::uint32_t>(source.particles().size());
     constraintCount_ = static_cast<std::uint32_t>(source.distanceConstraints().size());
+    clothConstraintCount_ = static_cast<std::uint32_t>(source.clothDistanceConstraints().size());
+    bendConstraintCount_ = static_cast<std::uint32_t>(source.bendConstraints().size());
     proxyCount_ = static_cast<std::uint32_t>(source.colliderProxies().size());
     particleRadius_ = source.config().particleRadius;
     collisionInverseCellWidth_ = source.collisionInverseCellWidth();
@@ -74,6 +79,23 @@ class CudaDistancePipeline::Impl final {
         constraintOrder_.insert(constraintOrder_.end(), colorGroup.begin(), colorGroup.end());
         colorOffsets_.push_back(static_cast<std::uint32_t>(constraintOrder_.size()));
       }
+      clothColorOffsets_.reserve(source.clothDistanceConstraintSchedule().colorCount() + 1);
+      clothConstraintOrder_.reserve(source.clothDistanceConstraints().size());
+      clothColorOffsets_.push_back(0);
+      for (const ConstraintColorGroup& colorGroup :
+           source.clothDistanceConstraintSchedule().colorGroups()) {
+        clothConstraintOrder_.insert(clothConstraintOrder_.end(), colorGroup.begin(),
+                                     colorGroup.end());
+        clothColorOffsets_.push_back(static_cast<std::uint32_t>(clothConstraintOrder_.size()));
+      }
+      bendColorOffsets_.reserve(source.bendConstraintSchedule().colorCount() + 1);
+      bendConstraintOrder_.reserve(source.bendConstraints().size());
+      bendColorOffsets_.push_back(0);
+      for (const ConstraintColorGroup& colorGroup : source.bendConstraintSchedule().colorGroups()) {
+        bendConstraintOrder_.insert(bendConstraintOrder_.end(), colorGroup.begin(),
+                                    colorGroup.end());
+        bendColorOffsets_.push_back(static_cast<std::uint32_t>(bendConstraintOrder_.size()));
+      }
     } catch (const std::bad_alloc&) {
       return Result::kOutOfMemory;
     } catch (...) {
@@ -81,6 +103,10 @@ class CudaDistancePipeline::Impl final {
     }
 
     if (constraintOrder_.size() != source.distanceConstraints().size()) {
+      return Result::kInvalidArgument;
+    }
+    if (clothConstraintOrder_.size() != source.clothDistanceConstraints().size() ||
+        bendConstraintOrder_.size() != source.bendConstraints().size()) {
       return Result::kInvalidArgument;
     }
 
@@ -111,6 +137,94 @@ class CudaDistancePipeline::Impl final {
     }
     if (result == Result::kSuccess) {
       result = allocateAndUpload(constraintOrder_, &constraintOrderBuffer_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.clothDistanceConstraints().particleAIds(), &clothParticleAIds_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.clothDistanceConstraints().particleBIds(), &clothParticleBIds_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.clothDistanceConstraints().restLengths(), &clothRestLengths_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.clothDistanceConstraints().restLengthSquared(),
+                                 &clothRestLengthSquared_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.clothDistanceConstraints().compliances(), &clothCompliances_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.clothDistanceConstraints().breakThresholds(),
+                                 &clothBreakThresholds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.clothDistanceConstraints().breakLengthSquared(),
+                                 &clothBreakLengthSquared_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.clothDistanceConstraints().directions(), &clothDirections_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.clothDistanceConstraints().lambdas(), &clothLambdas_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.clothDistanceConstraints().activeFlags(), &clothActiveFlags_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(clothConstraintOrder_, &clothConstraintOrderBuffer_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().oppositeAIds(), &bendOppositeAIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().oppositeBIds(), &bendOppositeBIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().edgeAIds(), &bendEdgeAIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().edgeBIds(), &bendEdgeBIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().supportingClothConstraintIds(),
+                                 &bendSupportingClothConstraintIds_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().k0(), &bendK0_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().k1(), &bendK1_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().k2(), &bendK2_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().k3(), &bendK3_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().qScales(), &bendQScales_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().restEnergies(), &bendRestEnergies_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().restGeometryValidFlags(),
+                                 &bendRestGeometryValidFlags_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().compliances(), &bendCompliances_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.bendConstraints().lambdas(), &bendLambdas_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(bendConstraintOrder_, &bendConstraintOrderBuffer_);
     }
     if (result == Result::kSuccess) {
       result = allocateAndUpload(source.colliderProxies(), &colliderProxies_);
@@ -234,6 +348,32 @@ class CudaDistancePipeline::Impl final {
       snapshot.particleAIds.resize(constraintCount_);
       snapshot.particleBIds.resize(constraintCount_);
       snapshot.constraintOrder.resize(constraintCount_);
+      snapshot.clothLambdas.resize(clothConstraintCount_);
+      snapshot.clothParticleAIds.resize(clothConstraintCount_);
+      snapshot.clothParticleBIds.resize(clothConstraintCount_);
+      snapshot.clothRestLengths.resize(clothConstraintCount_);
+      snapshot.clothRestLengthSquared.resize(clothConstraintCount_);
+      snapshot.clothCompliances.resize(clothConstraintCount_);
+      snapshot.clothBreakThresholds.resize(clothConstraintCount_);
+      snapshot.clothBreakLengthSquared.resize(clothConstraintCount_);
+      snapshot.clothDirections.resize(clothConstraintCount_);
+      snapshot.clothActiveFlags.resize(clothConstraintCount_);
+      snapshot.clothConstraintOrder.resize(clothConstraintCount_);
+      snapshot.bendLambdas.resize(bendConstraintCount_);
+      snapshot.bendOppositeAIds.resize(bendConstraintCount_);
+      snapshot.bendOppositeBIds.resize(bendConstraintCount_);
+      snapshot.bendEdgeAIds.resize(bendConstraintCount_);
+      snapshot.bendEdgeBIds.resize(bendConstraintCount_);
+      snapshot.bendSupportingClothConstraintIds.resize(bendConstraintCount_);
+      snapshot.bendK0.resize(bendConstraintCount_);
+      snapshot.bendK1.resize(bendConstraintCount_);
+      snapshot.bendK2.resize(bendConstraintCount_);
+      snapshot.bendK3.resize(bendConstraintCount_);
+      snapshot.bendQScales.resize(bendConstraintCount_);
+      snapshot.bendRestEnergies.resize(bendConstraintCount_);
+      snapshot.bendRestGeometryValidFlags.resize(bendConstraintCount_);
+      snapshot.bendCompliances.resize(bendConstraintCount_);
+      snapshot.bendConstraintOrder.resize(bendConstraintCount_);
     } catch (const std::bad_alloc&) {
       return Result::kOutOfMemory;
     } catch (...) {
@@ -261,6 +401,85 @@ class CudaDistancePipeline::Impl final {
     }
     if (result == Result::kSuccess) {
       result = downloadBuffer(constraintOrderBuffer_, &snapshot.constraintOrder);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothLambdas_, &snapshot.clothLambdas);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothParticleAIds_, &snapshot.clothParticleAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothParticleBIds_, &snapshot.clothParticleBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothRestLengths_, &snapshot.clothRestLengths);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothRestLengthSquared_, &snapshot.clothRestLengthSquared);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothCompliances_, &snapshot.clothCompliances);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothBreakThresholds_, &snapshot.clothBreakThresholds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothBreakLengthSquared_, &snapshot.clothBreakLengthSquared);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothDirections_, &snapshot.clothDirections);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothActiveFlags_, &snapshot.clothActiveFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(clothConstraintOrderBuffer_, &snapshot.clothConstraintOrder);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendLambdas_, &snapshot.bendLambdas);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendOppositeAIds_, &snapshot.bendOppositeAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendOppositeBIds_, &snapshot.bendOppositeBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendEdgeAIds_, &snapshot.bendEdgeAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendEdgeBIds_, &snapshot.bendEdgeBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendSupportingClothConstraintIds_,
+                              &snapshot.bendSupportingClothConstraintIds);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendK0_, &snapshot.bendK0);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendK1_, &snapshot.bendK1);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendK2_, &snapshot.bendK2);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendK3_, &snapshot.bendK3);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendQScales_, &snapshot.bendQScales);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendRestEnergies_, &snapshot.bendRestEnergies);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendRestGeometryValidFlags_, &snapshot.bendRestGeometryValidFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendCompliances_, &snapshot.bendCompliances);
+    }
+    if (result == Result::kSuccess) {
+      result = downloadBuffer(bendConstraintOrderBuffer_, &snapshot.bendConstraintOrder);
     }
     if (result != Result::kSuccess) {
       return setTerminal(result);
@@ -534,6 +753,8 @@ class CudaDistancePipeline::Impl final {
 
   [[nodiscard]] std::size_t particleCount() const noexcept { return particleCount_; }
   [[nodiscard]] std::size_t constraintCount() const noexcept { return constraintCount_; }
+  [[nodiscard]] std::size_t clothConstraintCount() const noexcept { return clothConstraintCount_; }
+  [[nodiscard]] std::size_t bendConstraintCount() const noexcept { return bendConstraintCount_; }
   [[nodiscard]] float accumulatedTime() const noexcept { return accumulatedTime_; }
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept {
     return completedSubstepCount_;
@@ -546,6 +767,18 @@ class CudaDistancePipeline::Impl final {
   }
   [[nodiscard]] const std::vector<std::uint32_t>& colorOffsets() const noexcept {
     return colorOffsets_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& clothConstraintOrder() const noexcept {
+    return clothConstraintOrder_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& clothColorOffsets() const noexcept {
+    return clothColorOffsets_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& bendConstraintOrder() const noexcept {
+    return bendConstraintOrder_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& bendColorOffsets() const noexcept {
+    return bendColorOffsets_;
   }
 
  private:
@@ -680,6 +913,30 @@ class CudaDistancePipeline::Impl final {
       }
       ++enqueuedLambdaClearCount_;
     }
+    if (clothConstraintCount_ != 0) {
+      const ClearLambdasKernelArgs clearArguments{
+          clothLambdas_,
+          numericalStatus_,
+          clothConstraintCount_,
+      };
+      result = enqueue(KernelId::kClearLambdas, clearArguments, clothConstraintCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+      ++enqueuedLambdaClearCount_;
+    }
+    if (bendConstraintCount_ != 0) {
+      const ClearLambdasKernelArgs clearArguments{
+          bendLambdas_,
+          numericalStatus_,
+          bendConstraintCount_,
+      };
+      result = enqueue(KernelId::kClearLambdas, clearArguments, bendConstraintCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+      ++enqueuedLambdaClearCount_;
+    }
 
     if (particleCount_ != 0) {
       const IntegrateKernelArgs integrateArguments{
@@ -701,12 +958,95 @@ class CudaDistancePipeline::Impl final {
           continue;
         }
         const SolveDistanceKernelArgs solveArguments{
-            positions_,       inverseMasses_,        particleAIds_,    particleBIds_,
-            restLengths_,     compliances_,          lambdas_,         constraintOrderBuffer_,
-            numericalStatus_, particleCount_,        constraintCount_, begin,
-            colorCount,       config_.fixedTimeStep,
+            positions_,
+            inverseMasses_,
+            particleAIds_,
+            particleBIds_,
+            restLengths_,
+            compliances_,
+            lambdas_,
+            {},
+            constraintOrderBuffer_,
+            numericalStatus_,
+            particleCount_,
+            constraintCount_,
+            begin,
+            colorCount,
+            0,
+            config_.fixedTimeStep,
         };
         result = enqueue(KernelId::kSolveDistance, solveArguments, colorCount);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+      }
+
+      for (std::size_t color = 0; color + 1 < clothColorOffsets_.size(); ++color) {
+        const std::uint32_t begin = clothColorOffsets_[color];
+        const std::uint32_t end = clothColorOffsets_[color + 1];
+        const std::uint32_t colorCount = end - begin;
+        if (colorCount == 0) {
+          continue;
+        }
+        const SolveDistanceKernelArgs solveArguments{
+            positions_,
+            inverseMasses_,
+            clothParticleAIds_,
+            clothParticleBIds_,
+            clothRestLengths_,
+            clothCompliances_,
+            clothLambdas_,
+            clothActiveFlags_,
+            clothConstraintOrderBuffer_,
+            numericalStatus_,
+            particleCount_,
+            clothConstraintCount_,
+            begin,
+            colorCount,
+            1,
+            config_.fixedTimeStep,
+        };
+        result = enqueue(KernelId::kSolveDistance, solveArguments, colorCount);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+      }
+
+      for (std::size_t color = 0; color + 1 < bendColorOffsets_.size(); ++color) {
+        const std::uint32_t begin = bendColorOffsets_[color];
+        const std::uint32_t end = bendColorOffsets_[color + 1];
+        const std::uint32_t colorCount = end - begin;
+        if (colorCount == 0) {
+          continue;
+        }
+        const SolveBendKernelArgs solveArguments{
+            positions_,
+            inverseMasses_,
+            bendOppositeAIds_,
+            bendOppositeBIds_,
+            bendEdgeAIds_,
+            bendEdgeBIds_,
+            bendSupportingClothConstraintIds_,
+            clothActiveFlags_,
+            bendK0_,
+            bendK1_,
+            bendK2_,
+            bendK3_,
+            bendQScales_,
+            bendRestEnergies_,
+            bendRestGeometryValidFlags_,
+            bendCompliances_,
+            bendLambdas_,
+            bendConstraintOrderBuffer_,
+            numericalStatus_,
+            particleCount_,
+            bendConstraintCount_,
+            clothConstraintCount_,
+            begin,
+            colorCount,
+            config_.fixedTimeStep,
+        };
+        result = enqueue(KernelId::kSolveBend, solveArguments, colorCount);
         if (result != Result::kSuccess) {
           return result;
         }
@@ -771,6 +1111,32 @@ class CudaDistancePipeline::Impl final {
   Buffer compliances_{};
   Buffer lambdas_{};
   Buffer constraintOrderBuffer_{};
+  Buffer clothParticleAIds_{};
+  Buffer clothParticleBIds_{};
+  Buffer clothRestLengths_{};
+  Buffer clothRestLengthSquared_{};
+  Buffer clothCompliances_{};
+  Buffer clothBreakThresholds_{};
+  Buffer clothBreakLengthSquared_{};
+  Buffer clothDirections_{};
+  Buffer clothLambdas_{};
+  Buffer clothActiveFlags_{};
+  Buffer clothConstraintOrderBuffer_{};
+  Buffer bendOppositeAIds_{};
+  Buffer bendOppositeBIds_{};
+  Buffer bendEdgeAIds_{};
+  Buffer bendEdgeBIds_{};
+  Buffer bendSupportingClothConstraintIds_{};
+  Buffer bendK0_{};
+  Buffer bendK1_{};
+  Buffer bendK2_{};
+  Buffer bendK3_{};
+  Buffer bendQScales_{};
+  Buffer bendRestEnergies_{};
+  Buffer bendRestGeometryValidFlags_{};
+  Buffer bendCompliances_{};
+  Buffer bendLambdas_{};
+  Buffer bendConstraintOrderBuffer_{};
   Buffer collisionScratchPositions_{};
   Buffer unsortedSpatialKeys_{};
   Buffer unsortedSpatialValues_{};
@@ -782,8 +1148,14 @@ class CudaDistancePipeline::Impl final {
   Buffer numericalStatus_{};
   std::vector<std::uint32_t> constraintOrder_;
   std::vector<std::uint32_t> colorOffsets_;
+  std::vector<std::uint32_t> clothConstraintOrder_;
+  std::vector<std::uint32_t> clothColorOffsets_;
+  std::vector<std::uint32_t> bendConstraintOrder_;
+  std::vector<std::uint32_t> bendColorOffsets_;
   std::uint32_t particleCount_ = 0;
   std::uint32_t constraintCount_ = 0;
+  std::uint32_t clothConstraintCount_ = 0;
+  std::uint32_t bendConstraintCount_ = 0;
   std::uint32_t proxyCount_ = 0;
   float particleRadius_ = 0.0F;
   float collisionInverseCellWidth_ = 0.0F;
@@ -846,6 +1218,14 @@ std::size_t CudaDistancePipeline::constraintCount() const noexcept {
   return impl_->constraintCount();
 }
 
+std::size_t CudaDistancePipeline::clothConstraintCount() const noexcept {
+  return impl_->clothConstraintCount();
+}
+
+std::size_t CudaDistancePipeline::bendConstraintCount() const noexcept {
+  return impl_->bendConstraintCount();
+}
+
 float CudaDistancePipeline::accumulatedTime() const noexcept { return impl_->accumulatedTime(); }
 
 std::uint64_t CudaDistancePipeline::completedSubstepCount() const noexcept {
@@ -862,6 +1242,22 @@ const std::vector<std::uint32_t>& CudaDistancePipeline::constraintOrder() const 
 
 const std::vector<std::uint32_t>& CudaDistancePipeline::colorOffsets() const noexcept {
   return impl_->colorOffsets();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::clothConstraintOrder() const noexcept {
+  return impl_->clothConstraintOrder();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::clothColorOffsets() const noexcept {
+  return impl_->clothColorOffsets();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::bendConstraintOrder() const noexcept {
+  return impl_->bendConstraintOrder();
+}
+
+const std::vector<std::uint32_t>& CudaDistancePipeline::bendColorOffsets() const noexcept {
+  return impl_->bendColorOffsets();
 }
 
 }  // namespace apx::compute
