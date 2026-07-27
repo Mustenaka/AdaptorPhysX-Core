@@ -138,6 +138,26 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_dual_grid_mapping_cpu_cuda_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_cut_query_cpu_cuda_tests
+    crosscheck
+    crosscheck/cut_query_cpu_cuda_test.cpp)
+  target_include_directories(
+    apx_cut_query_cpu_cuda_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cut_query_cpu_cuda_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_cuda_cut_query_determinism_tests
+    determinism
+    determinism/cuda_cut_query_determinism_test.cpp)
+  target_include_directories(
+    apx_cuda_cut_query_determinism_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_cut_query_determinism_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_distance_100k_smoke_tests
     perf
     perf/cuda_distance_100k_smoke_test.cpp)
@@ -200,6 +220,10 @@ apx_add_gtest(apx_dual_grid_mapping_tests unit/dual_grid_mapping_test.cpp)
 target_include_directories(apx_dual_grid_mapping_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_dual_grid_mapping_tests PRIVATE apx_core)
 
+apx_add_gtest(apx_cut_query_tests unit/cut_query_test.cpp)
+target_include_directories(apx_cut_query_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_cut_query_tests PRIVATE apx_core)
+
 apx_add_gtest(apx_fixed_step_coloring_tests unit/fixed_step_coloring_test.cpp)
 target_include_directories(apx_fixed_step_coloring_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_coloring_tests PRIVATE apx_core)
@@ -244,6 +268,16 @@ target_include_directories(
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_dual_grid_mapping_determinism_tests PRIVATE apx_core)
+
+apx_add_labeled_gtest(
+  apx_cut_query_determinism_tests
+  determinism
+  determinism/cut_query_determinism_test.cpp)
+target_include_directories(
+  apx_cut_query_determinism_tests
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_cut_query_determinism_tests PRIVATE apx_core)
 
 apx_add_labeled_gtest(
   apx_collision_determinism_tests

@@ -56,6 +56,7 @@ function Assert-Exports {
         "apxAddDistanceConstraints",
         "apxAddParticles",
         "apxCreateWorld",
+        "apxCut",
         "apxDestroyWorld",
         "apxGetAbiVersion",
         "apxGetBrokenClothDistanceConstraintIds",

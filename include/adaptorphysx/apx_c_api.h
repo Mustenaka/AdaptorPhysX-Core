@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(2)
+#define APX_ABI_VERSION_MINOR UINT32_C(3)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -130,6 +130,20 @@ typedef struct ApxRenderVertexBindingDesc {
   float weightC;
 } ApxRenderVertexBindingDesc;
 
+typedef struct ApxCutQuery {
+  ApxVec3 start;
+  ApxVec3 end;
+  ApxVec3 sideNormal;
+  float radius;
+} ApxCutQuery;
+
+typedef struct ApxCutResult {
+  uint32_t cutId;
+  uint32_t cutConstraintCount;
+  uint32_t splitParticleCount;
+  uint32_t firstSplitParticleId;
+} ApxCutResult;
+
 /*
  * Proxy IDs are their stable caller-array indices.
  * Zero-initialize the full structure before filling it. Reserved and unused
@@ -200,6 +214,14 @@ APX_API ApxResult APX_CALL apxSetRenderVertexBindings(ApxWorldHandle world,
 APX_API ApxResult APX_CALL apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions,
                                                        uint32_t capacity,
                                                        uint32_t* outCount) APX_NOEXCEPT;
+
+/*
+ * Applies one swept-segment cut at a synchronized fixed-substep boundary.
+ * The world must already be running. Successful cut IDs are stable and
+ * ascending. firstSplitParticleId is UINT32_MAX when no particle was split.
+ */
+APX_API ApxResult APX_CALL apxCut(ApxWorldHandle world, const ApxCutQuery* query,
+                                  ApxCutResult* outResult) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
                                                  const ApxColliderProxy* proxies,

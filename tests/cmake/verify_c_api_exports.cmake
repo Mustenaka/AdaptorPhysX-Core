@@ -57,6 +57,7 @@ set(
   apxAddDistanceConstraints
   apxAddParticles
   apxCreateWorld
+  apxCut
   apxDestroyWorld
   apxGetAbiVersion
   apxGetBrokenClothDistanceConstraintIds

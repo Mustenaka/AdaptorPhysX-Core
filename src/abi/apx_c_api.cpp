@@ -16,6 +16,7 @@
 #include "core/constraints/bend_constraint.h"
 #include "core/constraints/cloth_constraint.h"
 #include "core/constraints/distance_constraint.h"
+#include "core/cutting/cut_query.h"
 #include "core/cutting/dual_grid_mapping.h"
 #include "core/math_types.h"
 #include "core/particles.h"
@@ -68,6 +69,8 @@ static_assert(sizeof(ApxDistanceConstraintDesc) == 16);
 static_assert(sizeof(ApxClothDistanceConstraintDesc) == 24);
 static_assert(sizeof(ApxBendConstraintDesc) == 24);
 static_assert(sizeof(ApxRenderVertexBindingDesc) == 24);
+static_assert(sizeof(ApxCutQuery) == 40);
+static_assert(sizeof(ApxCutResult) == 16);
 static_assert(sizeof(ApxColliderProxy) == 48);
 static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24);
 static_assert(std::is_standard_layout_v<ApxWorldDesc>);
@@ -76,6 +79,8 @@ static_assert(std::is_standard_layout_v<ApxDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxClothDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxBendConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxRenderVertexBindingDesc>);
+static_assert(std::is_standard_layout_v<ApxCutQuery>);
+static_assert(std::is_standard_layout_v<ApxCutResult>);
 static_assert(std::is_standard_layout_v<ApxColliderProxy>);
 static_assert(std::is_standard_layout_v<ApxBufferView>);
 
@@ -260,6 +265,15 @@ template <typename Function>
     });
   }
   return converted;
+}
+
+[[nodiscard]] apx::CutQuery convertCutQuery(const ApxCutQuery& query) noexcept {
+  return apx::CutQuery{
+      toCore(query.start),
+      toCore(query.end),
+      toCore(query.sideNormal),
+      query.radius,
+  };
 }
 
 [[nodiscard]] std::vector<apx::ColliderProxy> convertColliderProxies(
@@ -577,6 +591,42 @@ apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::ui
     }
     *outCount = requiredCount;
     return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxCut(ApxWorldHandle world, const ApxCutQuery* query,
+                                             ApxCutResult* outResult) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kRunning) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (query == nullptr || outResult == nullptr) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const apx::CutQuery converted = convertCutQuery(*query);
+    apx::CutResult cutResult;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      result = mapComputeResult(world->cudaPipeline->cut(converted, &cutResult));
+    } else
+#endif
+    {
+      result = mapWorldResult(world->stagingOrCpuWorld->cut(converted, &cutResult));
+    }
+    if (result == APX_RESULT_SUCCESS) {
+      *outResult = ApxCutResult{
+          cutResult.cutId,
+          cutResult.cutConstraintCount,
+          cutResult.splitParticleCount,
+          cutResult.firstSplitParticleId,
+      };
+    }
+    return commitResult(world, result);
   });
 }
 

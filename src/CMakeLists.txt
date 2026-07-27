@@ -16,6 +16,8 @@ add_library(
   core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp
   core/constraints/distance_constraint.h
+  core/cutting/cut_query.cpp
+  core/cutting/cut_query.h
   core/cutting/dual_grid_mapping.cpp
   core/cutting/dual_grid_mapping.h
   core/math_types.h

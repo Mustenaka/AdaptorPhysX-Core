@@ -10,6 +10,7 @@ EXPORTS
   apxGetBrokenClothDistanceConstraintIds
   apxSetRenderVertexBindings
   apxGetRenderVertexPositions
+  apxCut
   apxSetColliderProxies
   apxStep
   apxMapParticleBuffer
