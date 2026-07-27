@@ -434,6 +434,10 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   }
   BendConstraintSchedule nextBendSchedule;
   nextBendSchedule.rebuild(bendParticipants, state.positions.size());
+  SelfCollisionFilter nextSelfCollisionFilter;
+  if (config_.particleRadius > 0.0F) {
+    nextSelfCollisionFilter.rebuild(state.clothParticleAIds, state.clothParticleBIds);
+  }
 
   // These are the sealed simulation buffers reserved at world construction.
   // Resize stays within maximumParticleCapacity, then deterministic copies
@@ -458,6 +462,7 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   bendConstraints_.edgeAIds_ = std::move(state.bendEdgeAIds);
   bendConstraints_.edgeBIds_ = std::move(state.bendEdgeBIds);
   bendConstraintSchedule_ = std::move(nextBendSchedule);
+  selfCollisionFilter_ = std::move(nextSelfCollisionFilter);
   renderVertexBindings_.particleAIds_ = std::move(state.renderParticleAIds);
   renderVertexBindings_.particleBIds_ = std::move(state.renderParticleBIds);
   renderVertexBindings_.particleCIds_ = std::move(state.renderParticleCIds);

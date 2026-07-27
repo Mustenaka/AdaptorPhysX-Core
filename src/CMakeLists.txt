@@ -6,6 +6,8 @@ add_library(
   core/collision/collision_diagnostics.cpp
   core/collision/collision_diagnostics.h
   core/collision/collision_solver.cpp
+  core/collision/self_collision_filter.cpp
+  core/collision/self_collision_filter.h
   core/collision/spatial_hash.cpp
   core/collision/spatial_hash.h
   core/constraints/bend_constraint.cpp

@@ -169,6 +169,11 @@ WorldResult World::collectCollisionDiagnostics(CollisionDiagnostics* outDiagnost
             if (!sameCell(entry->value, neighborCell) || entry->value.objectId <= particleIndex) {
               continue;
             }
+            if (selfCollisionFilter_.excludes(static_cast<ParticleId>(particleIndex),
+                                              entry->value.objectId,
+                                              clothDistanceConstraints_.activeFlags())) {
+              continue;
+            }
             bool contact = false;
             if (!pairContact(position, particles_.positions_[entry->value.objectId],
                              diameterSquared, &contact)) {

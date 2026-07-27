@@ -81,6 +81,8 @@ class CudaDistancePipeline::Impl final {
     renderVertexCount_ = static_cast<std::uint32_t>(source.renderVertexBindings().size());
     renderTriangleCount_ = static_cast<std::uint32_t>(source.renderTriangles().triangleCount());
     proxyCount_ = static_cast<std::uint32_t>(source.colliderProxies().size());
+    excludedClothPairCount_ =
+        static_cast<std::uint32_t>(source.selfCollisionFilter().clothPairKeys().size());
     particleRadius_ = source.config().particleRadius;
     collisionInverseCellWidth_ = source.collisionInverseCellWidth();
     accumulatedTime_ = source.accumulatedTime();
@@ -207,6 +209,14 @@ class CudaDistancePipeline::Impl final {
     if (result == Result::kSuccess) {
       result =
           allocateAndUpload(source.clothDistanceConstraints().activeFlags(), &clothActiveFlags_);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          allocateAndUpload(source.selfCollisionFilter().clothPairKeys(), &excludedClothPairKeys_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUpload(source.selfCollisionFilter().clothConstraintIds(),
+                                 &excludedClothConstraintIds_);
     }
     if (result == Result::kSuccess) {
       result = allocateAndUpload(clothConstraintOrder_, &clothConstraintOrderBuffer_);
@@ -783,6 +793,14 @@ class CudaDistancePipeline::Impl final {
           nextBendOrder.size() != bendConstraintCount_) {
         return setTerminal(Result::kBackendError);
       }
+      SelfCollisionFilter nextSelfCollisionFilter;
+      if (particleRadius_ > 0.0F) {
+        nextSelfCollisionFilter.rebuild(state.clothParticleAIds, state.clothParticleBIds);
+        if (nextSelfCollisionFilter.clothPairKeys().size() != excludedClothPairCount_ ||
+            nextSelfCollisionFilter.clothConstraintIds().size() != excludedClothPairCount_) {
+          return setTerminal(Result::kBackendError);
+        }
+      }
 
       result = uploadVector(positions_, state.positions);
       if (result == Result::kSuccess) {
@@ -802,6 +820,13 @@ class CudaDistancePipeline::Impl final {
       }
       if (result == Result::kSuccess) {
         result = uploadVector(clothActiveFlags_, state.clothActiveFlags);
+      }
+      if (result == Result::kSuccess && excludedClothPairCount_ != 0) {
+        result = uploadVector(excludedClothPairKeys_, nextSelfCollisionFilter.clothPairKeys());
+      }
+      if (result == Result::kSuccess && excludedClothPairCount_ != 0) {
+        result =
+            uploadVector(excludedClothConstraintIds_, nextSelfCollisionFilter.clothConstraintIds());
       }
       if (result == Result::kSuccess) {
         result = uploadVector(clothConstraintOrderBuffer_, nextClothOrder);
@@ -996,9 +1021,21 @@ class CudaDistancePipeline::Impl final {
     }
 
     const CountCollisionContactsKernelArgs countArguments{
-        positions_,         sortedSpatialKeys_,  sortedSpatialValues_,       colliderProxies_,
-        pairContactCounts_, proxyContactCounts_, numericalStatus_,           particleCount_,
-        proxyCount_,        particleRadius_,     collisionInverseCellWidth_,
+        positions_,
+        sortedSpatialKeys_,
+        sortedSpatialValues_,
+        colliderProxies_,
+        pairContactCounts_,
+        proxyContactCounts_,
+        numericalStatus_,
+        particleCount_,
+        proxyCount_,
+        particleRadius_,
+        collisionInverseCellWidth_,
+        excludedClothPairKeys_,
+        excludedClothConstraintIds_,
+        clothActiveFlags_,
+        excludedClothPairCount_,
     };
     result = enqueue(KernelId::kCountCollisionContacts, countArguments, particleCount_);
     if (result != Result::kSuccess) {
@@ -1109,6 +1146,10 @@ class CudaDistancePipeline::Impl final {
         static_cast<std::uint32_t>(totalProxyCount),
         particleRadius_,
         collisionInverseCellWidth_,
+        excludedClothPairKeys_,
+        excludedClothConstraintIds_,
+        clothActiveFlags_,
+        excludedClothPairCount_,
     };
     result = enqueue(KernelId::kWriteCollisionContacts, writeArguments, particleCount_);
     if (result == Result::kSuccess) {
@@ -1565,6 +1606,10 @@ class CudaDistancePipeline::Impl final {
             proxyCount_,
             particleRadius_,
             collisionInverseCellWidth_,
+            excludedClothPairKeys_,
+            excludedClothConstraintIds_,
+            clothActiveFlags_,
+            excludedClothPairCount_,
         };
         result = enqueue(KernelId::kSolveCollisions, solveCollisionArguments, particleCount_);
         if (result != Result::kSuccess) {
@@ -1643,6 +1688,8 @@ class CudaDistancePipeline::Impl final {
   Buffer clothDirections_{};
   Buffer clothLambdas_{};
   Buffer clothActiveFlags_{};
+  Buffer excludedClothPairKeys_{};
+  Buffer excludedClothConstraintIds_{};
   Buffer clothConstraintOrderBuffer_{};
   Buffer bendOppositeAIds_{};
   Buffer bendOppositeBIds_{};
@@ -1699,6 +1746,7 @@ class CudaDistancePipeline::Impl final {
   std::uint32_t renderVertexCount_ = 0;
   std::uint32_t renderTriangleCount_ = 0;
   std::uint32_t proxyCount_ = 0;
+  std::uint32_t excludedClothPairCount_ = 0;
   float particleRadius_ = 0.0F;
   float collisionInverseCellWidth_ = 0.0F;
   float accumulatedTime_ = 0.0F;
