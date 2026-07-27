@@ -13,6 +13,8 @@ _Static_assert(sizeof(ApxDistanceConstraintDesc) == 16,
 _Static_assert(sizeof(ApxClothDistanceConstraintDesc) == 24,
                "ApxClothDistanceConstraintDesc ABI layout changed");
 _Static_assert(sizeof(ApxBendConstraintDesc) == 24, "ApxBendConstraintDesc ABI layout changed");
+_Static_assert(sizeof(ApxRenderVertexBindingDesc) == 24,
+               "ApxRenderVertexBindingDesc ABI layout changed");
 _Static_assert(sizeof(ApxColliderProxy) == 48, "ApxColliderProxy ABI layout changed");
 _Static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24,
                "ApxBufferView x64 ABI layout changed");
@@ -50,6 +52,13 @@ _Static_assert(offsetof(ApxBendConstraintDesc, oppositeA) == 0 &&
                    offsetof(ApxBendConstraintDesc, supportingClothConstraint) == 16 &&
                    offsetof(ApxBendConstraintDesc, compliance) == 20,
                "ApxBendConstraintDesc field offsets changed");
+_Static_assert(offsetof(ApxRenderVertexBindingDesc, particleA) == 0 &&
+                   offsetof(ApxRenderVertexBindingDesc, particleB) == 4 &&
+                   offsetof(ApxRenderVertexBindingDesc, particleC) == 8 &&
+                   offsetof(ApxRenderVertexBindingDesc, weightA) == 12 &&
+                   offsetof(ApxRenderVertexBindingDesc, weightB) == 16 &&
+                   offsetof(ApxRenderVertexBindingDesc, weightC) == 20,
+               "ApxRenderVertexBindingDesc field offsets changed");
 _Static_assert(offsetof(ApxColliderProxy, type) == 0 && offsetof(ApxColliderProxy, reserved) == 4 &&
                    offsetof(ApxColliderProxy, data0) == 16 &&
                    offsetof(ApxColliderProxy, data1) == 32,

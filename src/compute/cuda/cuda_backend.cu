@@ -17,6 +17,7 @@
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "compute/render_mapping_kernel_args.h"
 #include "compute/tear_kernel_args.h"
 #include "core/collision/collider_proxy.h"
 #include "core/collision/spatial_hash.h"
@@ -199,6 +200,44 @@ __global__ void classifyClothTearsKernel(
       currentLengthSquared >= breakLengthSquared[constraintIndex]) {
     activeFlags[constraintIndex] = 0;
   }
+}
+
+__global__ void evaluateRenderBindingsKernel(
+    const Vec3* positions, const std::uint32_t* particleAIds, const std::uint32_t* particleBIds,
+    const std::uint32_t* particleCIds, const float* weightsA, const float* weightsB,
+    const float* weightsC, Vec3* renderPositions, std::uint32_t particleCount,
+    std::uint32_t bindingCount, std::uint32_t* numericalStatus) {
+  const std::size_t bindingIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (bindingIndex >= bindingCount || *numericalStatus != 0) {
+    return;
+  }
+
+  const std::uint32_t particleA = particleAIds[bindingIndex];
+  const std::uint32_t particleB = particleBIds[bindingIndex];
+  const std::uint32_t particleC = particleCIds[bindingIndex];
+  if (particleA >= particleCount || particleB >= particleCount || particleC >= particleCount ||
+      particleA == particleB || particleA == particleC || particleB == particleC) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+
+  const Vec3 positionA = positions[particleA];
+  const Vec3 positionB = positions[particleB];
+  const Vec3 positionC = positions[particleC];
+  const Vec3 renderPosition{
+      positionA.x * weightsA[bindingIndex] + positionB.x * weightsB[bindingIndex] +
+          positionC.x * weightsC[bindingIndex],
+      positionA.y * weightsA[bindingIndex] + positionB.y * weightsB[bindingIndex] +
+          positionC.y * weightsC[bindingIndex],
+      positionA.z * weightsA[bindingIndex] + positionB.z * weightsB[bindingIndex] +
+          positionC.z * weightsC[bindingIndex],
+  };
+  if (!isFiniteVec3(renderPosition)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  // Every binding ID owns exactly one output element.
+  renderPositions[bindingIndex] = renderPosition;
 }
 
 __global__ void updateVelocityKernel(const Vec3* positions, const Vec3* previousPositions,
@@ -1191,6 +1230,8 @@ class CudaBackend final : public Backend {
         return dispatchWriteCollisionContacts(dispatch);
       case KernelId::kClassifyClothTears:
         return dispatchClassifyClothTears(dispatch);
+      case KernelId::kEvaluateRenderBindings:
+        return dispatchEvaluateRenderBindings(dispatch);
     }
     return Result::kUnsupported;
   }
@@ -1475,6 +1516,60 @@ class CudaBackend final : public Backend {
     classifyClothTearsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, particleAIds, particleBIds, restLengthSquared, breakLengthSquared, activeFlags,
         arguments.particleCount, arguments.constraintCount, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchEvaluateRenderBindings(const DispatchDesc& dispatch) noexcept {
+    EvaluateRenderBindingsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments) ||
+        !hasLaunchCoverage(dispatch, arguments.bindingCount) ||
+        !areDistinct(arguments.positions, arguments.particleAIds, arguments.particleBIds,
+                     arguments.particleCIds, arguments.weightsA, arguments.weightsB,
+                     arguments.weightsC, arguments.renderPositions, arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    const Vec3* positions = nullptr;
+    const std::uint32_t* particleAIds = nullptr;
+    const std::uint32_t* particleBIds = nullptr;
+    const std::uint32_t* particleCIds = nullptr;
+    const float* weightsA = nullptr;
+    const float* weightsB = nullptr;
+    const float* weightsC = nullptr;
+    Vec3* renderPositions = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveConst(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.particleAIds, arguments.bindingCount, &particleAIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.particleBIds, arguments.bindingCount, &particleBIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.particleCIds, arguments.bindingCount, &particleCIds);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.weightsA, arguments.bindingCount, &weightsA);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.weightsB, arguments.bindingCount, &weightsB);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.weightsC, arguments.bindingCount, &weightsC);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.renderPositions, arguments.bindingCount, &renderPositions);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    evaluateRenderBindingsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, particleAIds, particleBIds, particleCIds, weightsA, weightsB, weightsC,
+        renderPositions, arguments.particleCount, arguments.bindingCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 

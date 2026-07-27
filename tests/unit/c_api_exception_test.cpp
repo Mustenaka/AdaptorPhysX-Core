@@ -14,6 +14,8 @@ static_assert(noexcept(apxAddDistanceConstraints(nullptr, nullptr, 0, nullptr)))
 static_assert(noexcept(apxAddClothDistanceConstraints(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxAddBendConstraints(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxGetBrokenClothDistanceConstraintIds(nullptr, nullptr, 0, nullptr)));
+static_assert(noexcept(apxSetRenderVertexBindings(nullptr, nullptr, 0)));
+static_assert(noexcept(apxGetRenderVertexPositions(nullptr, nullptr, 0, nullptr)));
 static_assert(noexcept(apxSetColliderProxies(nullptr, nullptr, 0)));
 static_assert(noexcept(apxStep(nullptr, 0.0F)));
 static_assert(noexcept(apxMapParticleBuffer(nullptr, nullptr)));
@@ -36,6 +38,11 @@ TEST(CApiExceptionBarrier, EveryEntryRejectsMalformedInputWithoutThrowing) {
       APX_RESULT_INVALID_HANDLE);
   EXPECT_EQ(apxGetBrokenClothDistanceConstraintIds(
                 nullptr, nullptr, std::numeric_limits<std::uint32_t>::max(), nullptr),
+            APX_RESULT_INVALID_HANDLE);
+  EXPECT_EQ(apxSetRenderVertexBindings(nullptr, nullptr, std::numeric_limits<std::uint32_t>::max()),
+            APX_RESULT_INVALID_HANDLE);
+  EXPECT_EQ(apxGetRenderVertexPositions(nullptr, nullptr, std::numeric_limits<std::uint32_t>::max(),
+                                        nullptr),
             APX_RESULT_INVALID_HANDLE);
   EXPECT_EQ(apxSetColliderProxies(nullptr, nullptr, std::numeric_limits<std::uint32_t>::max()),
             APX_RESULT_INVALID_HANDLE);

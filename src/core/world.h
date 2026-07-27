@@ -11,6 +11,7 @@
 #include "core/constraints/cloth_constraint.h"
 #include "core/constraints/constraint_graph.h"
 #include "core/constraints/distance_constraint.h"
+#include "core/cutting/dual_grid_mapping.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 
@@ -68,6 +69,12 @@ class World final {
   [[nodiscard]] const std::vector<ColliderProxy>& colliderProxies() const noexcept {
     return colliderProxies_;
   }
+  [[nodiscard]] const RenderVertexBindingSet& renderVertexBindings() const noexcept {
+    return renderVertexBindings_;
+  }
+  [[nodiscard]] const std::vector<Vec3>& renderVertexPositions() const noexcept {
+    return renderVertexPositions_;
+  }
   [[nodiscard]] float collisionInverseCellWidth() const noexcept {
     return collisionInverseCellWidth_;
   }
@@ -94,6 +101,8 @@ class World final {
   [[nodiscard]] WorldResult addBendConstraints(const BendConstraintDesc* constraints,
                                                std::size_t count,
                                                BendConstraintId* outFirstConstraintId);
+  [[nodiscard]] WorldResult setRenderVertexBindings(const RenderVertexBindingDesc* bindings,
+                                                    std::size_t count);
   [[nodiscard]] std::vector<ClothDistanceConstraintId> brokenClothDistanceConstraintIds() const;
 
   // Replaces the complete proxy table after validating the complete input
@@ -113,6 +122,7 @@ class World final {
   [[nodiscard]] WorldResult classifyClothTearsCpu() noexcept;
   [[nodiscard]] WorldResult solveClothDistanceConstraintsCpu() noexcept;
   [[nodiscard]] WorldResult solveBendConstraintsCpu() noexcept;
+  [[nodiscard]] WorldResult evaluateRenderVertexBindingsCpu() noexcept;
 
   // Adds frame time to the accumulator and runs only complete fixed substeps.
   // The optional output is written only on success.
@@ -144,6 +154,8 @@ class World final {
   ClothDistanceConstraintSchedule clothDistanceConstraintSchedule_;
   BendConstraintSet bendConstraints_;
   BendConstraintSchedule bendConstraintSchedule_;
+  RenderVertexBindingSet renderVertexBindings_;
+  std::vector<Vec3> renderVertexPositions_;
   std::vector<ColliderProxy> colliderProxies_;
   std::vector<Vec3> collisionPositionScratch_;
   std::vector<SpatialHashEntry> collisionSpatialHashEntries_;

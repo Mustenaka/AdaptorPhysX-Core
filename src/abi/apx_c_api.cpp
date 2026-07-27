@@ -16,6 +16,7 @@
 #include "core/constraints/bend_constraint.h"
 #include "core/constraints/cloth_constraint.h"
 #include "core/constraints/distance_constraint.h"
+#include "core/cutting/dual_grid_mapping.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 #include "core/world.h"
@@ -66,6 +67,7 @@ static_assert(sizeof(ApxParticleDesc) == 28);
 static_assert(sizeof(ApxDistanceConstraintDesc) == 16);
 static_assert(sizeof(ApxClothDistanceConstraintDesc) == 24);
 static_assert(sizeof(ApxBendConstraintDesc) == 24);
+static_assert(sizeof(ApxRenderVertexBindingDesc) == 24);
 static_assert(sizeof(ApxColliderProxy) == 48);
 static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24);
 static_assert(std::is_standard_layout_v<ApxWorldDesc>);
@@ -73,6 +75,7 @@ static_assert(std::is_standard_layout_v<ApxParticleDesc>);
 static_assert(std::is_standard_layout_v<ApxDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxClothDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxBendConstraintDesc>);
+static_assert(std::is_standard_layout_v<ApxRenderVertexBindingDesc>);
 static_assert(std::is_standard_layout_v<ApxColliderProxy>);
 static_assert(std::is_standard_layout_v<ApxBufferView>);
 
@@ -237,6 +240,23 @@ template <typename Function>
         constraints[index].edgeB,
         constraints[index].supportingClothConstraint,
         constraints[index].compliance,
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::RenderVertexBindingDesc> convertRenderVertexBindings(
+    const ApxRenderVertexBindingDesc* bindings, std::uint32_t count) {
+  std::vector<apx::RenderVertexBindingDesc> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::RenderVertexBindingDesc{
+        bindings[index].particleA,
+        bindings[index].particleB,
+        bindings[index].particleC,
+        bindings[index].weightA,
+        bindings[index].weightB,
+        bindings[index].weightC,
     });
   }
   return converted;
@@ -480,6 +500,80 @@ extern "C" APX_API ApxResult APX_CALL apxGetBrokenClothDistanceConstraintIds(
     }
     for (std::size_t index = 0; index < brokenIds.size(); ++index) {
       outConstraintIds[index] = brokenIds[index];
+    }
+    *outCount = requiredCount;
+    return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxSetRenderVertexBindings(ApxWorldHandle world, const ApxRenderVertexBindingDesc* bindings,
+                           std::uint32_t count) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (world->phase != ApxWorldPhase::kBuilding) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (bindings == nullptr && count != 0) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+    const std::vector<apx::RenderVertexBindingDesc> converted =
+        convertRenderVertexBindings(bindings, count);
+    result = mapWorldResult(world->stagingOrCpuWorld->setRenderVertexBindings(
+        converted.empty() ? nullptr : converted.data(), converted.size()));
+    return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions, std::uint32_t capacity,
+                            std::uint32_t* outCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (outCount == nullptr || (outPositions == nullptr && capacity != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    std::size_t requiredSize = world->stagingOrCpuWorld->renderVertexPositions().size();
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      result = mapComputeResult(world->cudaPipeline->sync());
+      if (result != APX_RESULT_SUCCESS) {
+        return commitResult(world, result);
+      }
+      requiredSize = world->cudaPipeline->renderVertexCount();
+    }
+#endif
+    const auto requiredCount = static_cast<std::uint32_t>(requiredSize);
+    if (outPositions == nullptr && capacity == 0) {
+      *outCount = requiredCount;
+      return APX_RESULT_SUCCESS;
+    }
+    if (capacity < requiredCount) {
+      *outCount = requiredCount;
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    }
+
+    std::vector<apx::Vec3> positions;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      result = mapComputeResult(world->cudaPipeline->downloadRenderPositions(&positions));
+      if (result != APX_RESULT_SUCCESS) {
+        return commitResult(world, result);
+      }
+    } else
+#endif
+    {
+      positions = world->stagingOrCpuWorld->renderVertexPositions();
+    }
+    for (std::size_t index = 0; index < positions.size(); ++index) {
+      outPositions[index] = ApxVec3{positions[index].x, positions[index].y, positions[index].z};
     }
     *outCount = requiredCount;
     return APX_RESULT_SUCCESS;
