@@ -15,6 +15,11 @@ namespace {
 
 constexpr float kMustBreakMargin = 1.21F;
 constexpr float kMustNotBreakMargin = 0.81F;
+constexpr std::uint32_t kNotchConstraintId = 0;
+constexpr std::uint32_t kNeighborConstraintId = 1;
+constexpr std::uint64_t kNotchBrokenSubstep = 1;
+constexpr std::uint64_t kNeighborBrokenSubstep = 2;
+constexpr std::uint64_t kNeverBrokenSubstep = UINT64_MAX;
 
 [[nodiscard]] World makePropagationWorld() {
   WorldConfig config{};
@@ -44,6 +49,30 @@ constexpr float kMustNotBreakMargin = 0.81F;
 [[nodiscard]] float squaredDistance(Vec3 left, Vec3 right) {
   const Vec3 delta{left.x - right.x, left.y - right.y, left.z - right.z};
   return delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+}
+
+[[nodiscard]] std::vector<std::uint32_t> brokenIdsFromActiveFlags(
+    const std::vector<std::uint32_t>& activeFlags) {
+  std::vector<std::uint32_t> cumulativeBrokenIds;
+  for (std::size_t index = 0; index < activeFlags.size(); ++index) {
+    if (activeFlags[index] == 0) {
+      cumulativeBrokenIds.push_back(static_cast<std::uint32_t>(index));
+    }
+  }
+  return cumulativeBrokenIds;
+}
+
+void recordFirstBrokenSubsteps(const std::vector<std::uint32_t>& cumulativeBrokenIds,
+                               std::uint64_t completedSubsteps,
+                               std::vector<std::uint64_t>* firstBrokenSubsteps) {
+  ASSERT_NE(firstBrokenSubsteps, nullptr);
+  for (const std::uint32_t constraintId : cumulativeBrokenIds) {
+    ASSERT_LT(static_cast<std::size_t>(constraintId), firstBrokenSubsteps->size());
+    std::uint64_t& firstBrokenSubstep = (*firstBrokenSubsteps)[constraintId];
+    if (firstBrokenSubstep == kNeverBrokenSubstep) {
+      firstBrokenSubstep = completedSubsteps;
+    }
+  }
 }
 
 void expectScalarWithin(float actual, float expected, float tolerance) {
@@ -91,6 +120,8 @@ TEST(TearCpuCudaCrosscheck, PropagatesFromLiteralNotchWithExactDiscreteState) {
   World cudaSource = makePropagationWorld();
   std::unique_ptr<CudaDistancePipeline> gpu;
   ASSERT_EQ(CudaDistancePipeline::create(cudaSource, &gpu), Result::kSuccess);
+  std::vector<std::uint64_t> cpuFirstBrokenSubsteps(2, kNeverBrokenSubstep);
+  std::vector<std::uint64_t> gpuFirstBrokenSubsteps(2, kNeverBrokenSubstep);
 
   const Vec3 frameOnePosition = predictedIntegratedPosition(cpu, 1);
   const float frameOneNotchSquared =
@@ -105,8 +136,25 @@ TEST(TearCpuCudaCrosscheck, PropagatesFromLiteralNotchWithExactDiscreteState) {
   ASSERT_EQ(gpu->step(1.0F), Result::kSuccess);
   DistancePipelineSnapshot snapshot;
   ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
-  EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), std::vector<ClothDistanceConstraintId>({0}));
+  const std::vector<ClothDistanceConstraintId> expectedFirstFrameBrokenIds{kNotchConstraintId};
+  const std::vector<ClothDistanceConstraintId> cpuFirstFrameBrokenIds =
+      cpu.brokenClothDistanceConstraintIds();
+  EXPECT_EQ(cpuFirstFrameBrokenIds, expectedFirstFrameBrokenIds);
+  EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), expectedFirstFrameBrokenIds);
   EXPECT_EQ(snapshot.clothActiveFlags, std::vector<std::uint32_t>({0, 1}));
+  const std::vector<std::uint32_t> gpuFirstFrameBrokenIds =
+      brokenIdsFromActiveFlags(snapshot.clothActiveFlags);
+  EXPECT_EQ(gpuFirstFrameBrokenIds, expectedFirstFrameBrokenIds);
+  EXPECT_EQ(cpu.completedSubstepCount(), kNotchBrokenSubstep);
+  EXPECT_EQ(gpu->completedSubstepCount(), kNotchBrokenSubstep);
+  recordFirstBrokenSubsteps(cpuFirstFrameBrokenIds, cpu.completedSubstepCount(),
+                            &cpuFirstBrokenSubsteps);
+  recordFirstBrokenSubsteps(gpuFirstFrameBrokenIds, gpu->completedSubstepCount(),
+                            &gpuFirstBrokenSubsteps);
+  const std::vector<std::uint64_t> expectedFirstFrameSubsteps{kNotchBrokenSubstep,
+                                                              kNeverBrokenSubstep};
+  EXPECT_EQ(cpuFirstBrokenSubsteps, expectedFirstFrameSubsteps);
+  EXPECT_EQ(gpuFirstBrokenSubsteps, expectedFirstFrameSubsteps);
   expectMatches(snapshot, cpu, 1.0e-5F);
 
   const Vec3 frameTwoPosition = predictedIntegratedPosition(cpu, 1);
@@ -117,18 +165,45 @@ TEST(TearCpuCudaCrosscheck, PropagatesFromLiteralNotchWithExactDiscreteState) {
   ASSERT_EQ(cpu.step(1.0F), WorldResult::kSuccess);
   ASSERT_EQ(gpu->step(1.0F), Result::kSuccess);
   ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
-  EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), std::vector<ClothDistanceConstraintId>({0, 1}));
+  const std::vector<ClothDistanceConstraintId> expectedCumulativeBrokenIds{kNotchConstraintId,
+                                                                           kNeighborConstraintId};
+  const std::vector<ClothDistanceConstraintId> cpuCumulativeBrokenIds =
+      cpu.brokenClothDistanceConstraintIds();
+  EXPECT_EQ(cpuCumulativeBrokenIds, expectedCumulativeBrokenIds);
+  EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), expectedCumulativeBrokenIds);
   EXPECT_EQ(snapshot.clothActiveFlags, std::vector<std::uint32_t>({0, 0}));
+  const std::vector<std::uint32_t> gpuCumulativeBrokenIds =
+      brokenIdsFromActiveFlags(snapshot.clothActiveFlags);
+  EXPECT_EQ(gpuCumulativeBrokenIds, expectedCumulativeBrokenIds);
+  EXPECT_EQ(cpu.completedSubstepCount(), kNeighborBrokenSubstep);
+  EXPECT_EQ(gpu->completedSubstepCount(), kNeighborBrokenSubstep);
+  recordFirstBrokenSubsteps(cpuCumulativeBrokenIds, cpu.completedSubstepCount(),
+                            &cpuFirstBrokenSubsteps);
+  recordFirstBrokenSubsteps(gpuCumulativeBrokenIds, gpu->completedSubstepCount(),
+                            &gpuFirstBrokenSubsteps);
+  const std::vector<std::uint64_t> expectedFirstBrokenSubsteps{kNotchBrokenSubstep,
+                                                               kNeighborBrokenSubstep};
+  EXPECT_EQ(cpuFirstBrokenSubsteps, expectedFirstBrokenSubsteps);
+  EXPECT_EQ(gpuFirstBrokenSubsteps, expectedFirstBrokenSubsteps);
+  EXPECT_EQ(cpuFirstBrokenSubsteps, gpuFirstBrokenSubsteps);
   expectMatches(snapshot, cpu, 1.0e-4F);
 
   for (std::uint32_t frame = 2; frame < 60; ++frame) {
     ASSERT_EQ(cpu.step(1.0F), WorldResult::kSuccess);
     ASSERT_EQ(gpu->step(1.0F), Result::kSuccess);
+    ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
+    EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), expectedCumulativeBrokenIds);
+    EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), expectedCumulativeBrokenIds);
+    EXPECT_EQ(brokenIdsFromActiveFlags(snapshot.clothActiveFlags), expectedCumulativeBrokenIds);
+    recordFirstBrokenSubsteps(expectedCumulativeBrokenIds, cpu.completedSubstepCount(),
+                              &cpuFirstBrokenSubsteps);
+    recordFirstBrokenSubsteps(brokenIdsFromActiveFlags(snapshot.clothActiveFlags),
+                              gpu->completedSubstepCount(), &gpuFirstBrokenSubsteps);
+    EXPECT_EQ(cpuFirstBrokenSubsteps, expectedFirstBrokenSubsteps);
+    EXPECT_EQ(gpuFirstBrokenSubsteps, expectedFirstBrokenSubsteps);
+    EXPECT_EQ(cpuFirstBrokenSubsteps, gpuFirstBrokenSubsteps);
+    expectMatches(snapshot, cpu, 1.0e-4F);
   }
-  ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
-  EXPECT_EQ(cpu.brokenClothDistanceConstraintIds(), std::vector<ClothDistanceConstraintId>({0, 1}));
-  EXPECT_EQ(snapshot.clothActiveFlags, std::vector<std::uint32_t>({0, 0}));
-  expectMatches(snapshot, cpu, 1.0e-4F);
 }
 
 }  // namespace
