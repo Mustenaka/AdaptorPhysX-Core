@@ -162,6 +162,59 @@ void expectTearQueryCapacityContract(ApxBackendKind backend) {
   EXPECT_EQ(brokenIds, (std::array<std::uint32_t, 2>{0U, 1U}));
 }
 
+void expectRenderMappingQueryContract(ApxBackendKind backend) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = backend;
+  desc.fixedTimeStep = 1.0F;
+  desc.solverIterations = 1;
+  desc.gravity = {};
+
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 3> particles{{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{}, 0.0F},
+      {ApxVec3{2.0F, 0.0F, 0.0F}, ApxVec3{1.0F, 0.0F, 0.0F}, 1.0F},
+      {ApxVec3{0.0F, 2.0F, 0.0F}, ApxVec3{}, 0.0F},
+  }};
+  std::uint32_t firstId = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles.data(),
+                            static_cast<std::uint32_t>(particles.size()), &firstId),
+            APX_RESULT_SUCCESS);
+  const std::array<ApxRenderVertexBindingDesc, 2> bindings{{
+      {0, 1, 2, 2.0F, 3.0F, 5.0F},
+      {0, 1, 2, 1.0F, 1.0F, 0.0F},
+  }};
+  ASSERT_EQ(apxSetRenderVertexBindings(world.handle, bindings.data(),
+                                       static_cast<std::uint32_t>(bindings.size())),
+            APX_RESULT_SUCCESS);
+
+  std::uint32_t count = UINT32_MAX;
+  ASSERT_EQ(apxGetRenderVertexPositions(world.handle, nullptr, 0, &count), APX_RESULT_SUCCESS);
+  ASSERT_EQ(count, 2U);
+  std::array<ApxVec3, 2> positions{{
+      {77.0F, 77.0F, 77.0F},
+      {88.0F, 88.0F, 88.0F},
+  }};
+  ASSERT_EQ(apxGetRenderVertexPositions(world.handle, positions.data(), 1, &count),
+            APX_RESULT_CAPACITY_EXCEEDED);
+  EXPECT_EQ(count, 2U);
+  EXPECT_FLOAT_EQ(positions[0].x, 77.0F);
+  EXPECT_FLOAT_EQ(positions[1].x, 88.0F);
+  ASSERT_EQ(apxGetRenderVertexPositions(world.handle, positions.data(), 2, &count),
+            APX_RESULT_SUCCESS);
+  EXPECT_FLOAT_EQ(positions[0].x, 0.6F);
+  EXPECT_FLOAT_EQ(positions[0].y, 1.0F);
+  EXPECT_FLOAT_EQ(positions[1].x, 1.0F);
+
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxGetRenderVertexPositions(world.handle, positions.data(), 2, &count),
+            APX_RESULT_SUCCESS);
+  EXPECT_NEAR(positions[0].x, 0.9F, 1.0e-6F);
+  EXPECT_FLOAT_EQ(positions[0].y, 1.0F);
+  EXPECT_FLOAT_EQ(positions[1].x, 1.5F);
+  EXPECT_EQ(apxSetRenderVertexBindings(world.handle, bindings.data(), 2), APX_RESULT_INVALID_STATE);
+}
+
 TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   std::uint32_t major = UINT32_MAX;
   std::uint32_t minor = UINT32_MAX;
@@ -169,7 +222,7 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
   EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
-  EXPECT_EQ(APX_ABI_VERSION_MINOR, 1U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 2U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -354,6 +407,16 @@ TEST(CApiTearing, CpuQueryIsCumulativeStableAndCapacityChecked) {
 #if APX_TEST_HAS_CUDA
 TEST(CApiTearing, CudaQueryIsCumulativeStableAndCapacityChecked) {
   expectTearQueryCapacityContract(APX_BACKEND_CUDA);
+}
+#endif
+
+TEST(CApiDualGridMapping, CpuQueryIsStableAndCapacityChecked) {
+  expectRenderMappingQueryContract(APX_BACKEND_CPU);
+}
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiDualGridMapping, CudaQueryIsStableAndCapacityChecked) {
+  expectRenderMappingQueryContract(APX_BACKEND_CUDA);
 }
 #endif
 

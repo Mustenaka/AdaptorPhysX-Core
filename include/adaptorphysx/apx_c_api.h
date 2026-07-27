@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(1)
+#define APX_ABI_VERSION_MINOR UINT32_C(2)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -121,6 +121,15 @@ typedef struct ApxBendConstraintDesc {
   float compliance;
 } ApxBendConstraintDesc;
 
+typedef struct ApxRenderVertexBindingDesc {
+  uint32_t particleA;
+  uint32_t particleB;
+  uint32_t particleC;
+  float weightA;
+  float weightB;
+  float weightC;
+} ApxRenderVertexBindingDesc;
+
 /*
  * Proxy IDs are their stable caller-array indices.
  * Zero-initialize the full structure before filling it. Reserved and unused
@@ -183,6 +192,14 @@ APX_API ApxResult APX_CALL apxGetBrokenClothDistanceConstraintIds(ApxWorldHandle
                                                                   uint32_t* outConstraintIds,
                                                                   uint32_t capacity,
                                                                   uint32_t* outCount) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxSetRenderVertexBindings(ApxWorldHandle world,
+                                                      const ApxRenderVertexBindingDesc* bindings,
+                                                      uint32_t count) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxGetRenderVertexPositions(ApxWorldHandle world, ApxVec3* outPositions,
+                                                       uint32_t capacity,
+                                                       uint32_t* outCount) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
                                                  const ApxColliderProxy* proxies,

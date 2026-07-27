@@ -51,6 +51,13 @@ struct DistancePipelineSnapshot final {
   std::vector<std::uint32_t> bendRestGeometryValidFlags;
   std::vector<float> bendCompliances;
   std::vector<std::uint32_t> bendConstraintOrder;
+  std::vector<std::uint32_t> renderParticleAIds;
+  std::vector<std::uint32_t> renderParticleBIds;
+  std::vector<std::uint32_t> renderParticleCIds;
+  std::vector<float> renderWeightsA;
+  std::vector<float> renderWeightsB;
+  std::vector<float> renderWeightsC;
+  std::vector<Vec3> renderPositions;
 };
 
 // Owns a GPU-resident copy of the Phase 0 particle and distance-constraint
@@ -72,6 +79,7 @@ class CudaDistancePipeline final {
                             std::uint32_t* outCompletedSubsteps = nullptr) noexcept;
   [[nodiscard]] Result sync() noexcept;
   [[nodiscard]] Result download(DistancePipelineSnapshot* outSnapshot) noexcept;
+  [[nodiscard]] Result downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept;
   // Replaces the complete canonical proxy table after synchronizing queued
   // work. Invalid input and allocation failure leave the old table intact.
   [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies, std::size_t count) noexcept;
@@ -81,6 +89,7 @@ class CudaDistancePipeline final {
   [[nodiscard]] std::size_t constraintCount() const noexcept;
   [[nodiscard]] std::size_t clothConstraintCount() const noexcept;
   [[nodiscard]] std::size_t bendConstraintCount() const noexcept;
+  [[nodiscard]] std::size_t renderVertexCount() const noexcept;
   [[nodiscard]] float accumulatedTime() const noexcept;
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept;
   [[nodiscard]] std::uint64_t enqueuedLambdaClearCount() const noexcept;

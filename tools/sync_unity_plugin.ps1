@@ -59,8 +59,10 @@ function Assert-Exports {
         "apxDestroyWorld",
         "apxGetAbiVersion",
         "apxGetBrokenClothDistanceConstraintIds",
+        "apxGetRenderVertexPositions",
         "apxMapParticleBuffer",
         "apxSetColliderProxies",
+        "apxSetRenderVertexBindings",
         "apxStep",
         "apxUnmapParticleBuffer"
     ) | Sort-Object

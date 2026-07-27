@@ -29,6 +29,7 @@ constexpr float kSpacing = 0.02F;
 constexpr double kMedianGateMilliseconds = 8.0;
 constexpr double kP95GateMilliseconds = 16.667;
 constexpr std::size_t kParticleCount = static_cast<std::size_t>(kWidth) * kHeight;
+constexpr std::size_t kRenderBindingCount = kParticleCount;
 constexpr std::size_t kWarpCount = static_cast<std::size_t>(kHeight) * (kWidth - 1);
 constexpr std::size_t kWeftCount = static_cast<std::size_t>(kHeight - 1) * kWidth;
 constexpr std::size_t kShearCount = static_cast<std::size_t>(kHeight - 1) * (kWidth - 1);
@@ -163,6 +164,23 @@ static_assert(kBendConstraintCount == 297405);
       firstBend != 0) {
     return World{};
   }
+
+  std::vector<RenderVertexBindingDesc> renderBindings;
+  renderBindings.reserve(kRenderBindingCount);
+  for (std::uint32_t stableId = 0; stableId < static_cast<std::uint32_t>(kParticleCount);
+       ++stableId) {
+    const std::uint32_t sourceRow = stableId / kWidth;
+    const std::uint32_t sourceColumn = stableId % kWidth;
+    const std::uint32_t cellRow = std::min(sourceRow, kHeight - 2);
+    const std::uint32_t cellColumn = std::min(sourceColumn, kWidth - 2);
+    const ParticleId topLeft = cellRow * kWidth + cellColumn;
+    renderBindings.push_back({topLeft, topLeft + 1, topLeft + kWidth, 2.0F, 3.0F, 5.0F});
+  }
+  if (renderBindings.size() != kRenderBindingCount ||
+      world.setRenderVertexBindings(renderBindings.data(), renderBindings.size()) !=
+          WorldResult::kSuccess) {
+    return World{};
+  }
   return world;
 }
 
@@ -180,6 +198,7 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   ASSERT_EQ(source.particles().size(), kParticleCount);
   ASSERT_EQ(source.clothDistanceConstraints().size(), kClothConstraintCount);
   ASSERT_EQ(source.bendConstraints().size(), kBendConstraintCount);
+  ASSERT_EQ(source.renderVertexBindings().size(), kRenderBindingCount);
   std::unique_ptr<CudaDistancePipeline> pipeline;
   ASSERT_EQ(CudaDistancePipeline::create(source, &pipeline), Result::kSuccess);
   const float frameDeltaTime = kFixedTimeStep * static_cast<float>(kSubstepsPerFrame);
@@ -207,10 +226,11 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
       medianMilliseconds <= kMedianGateMilliseconds && p95Milliseconds < kP95GateMilliseconds;
   std::cout << std::fixed << std::setprecision(4)
             << "APX_PERF_JSON {\"schema_version\":1,"
-               "\"benchmark\":\"phase1_cloth_anisotropic_bend_100k\","
+               "\"benchmark\":\"phase1_dual_grid_cloth_bend_100k\","
                "\"configuration\":\"Release\",\"particles\":"
             << kParticleCount << ",\"cloth_constraints\":" << kClothConstraintCount
             << ",\"bend_constraints\":" << kBendConstraintCount
+            << ",\"render_bindings\":" << kRenderBindingCount
             << ",\"fixed_dt_numerator\":1,\"fixed_dt_denominator\":120"
             << ",\"substeps_per_frame\":" << kSubstepsPerFrame
             << ",\"solver_iterations\":" << kSolverIterationCount
@@ -230,6 +250,7 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
   ASSERT_EQ(snapshot.positions.size(), kParticleCount);
   ASSERT_EQ(snapshot.clothLambdas.size(), kClothConstraintCount);
   ASSERT_EQ(snapshot.bendLambdas.size(), kBendConstraintCount);
+  ASSERT_EQ(snapshot.renderPositions.size(), kRenderBindingCount);
 #endif
 }
 

@@ -16,6 +16,8 @@ add_library(
   core/constraints/constraint_graph.h
   core/constraints/distance_constraint.cpp
   core/constraints/distance_constraint.h
+  core/cutting/dual_grid_mapping.cpp
+  core/cutting/dual_grid_mapping.h
   core/math_types.h
   core/particles.h
   core/world.cpp
@@ -54,7 +56,8 @@ if(APX_CUDA_ENABLED)
     compute/cuda/cuda_distance_pipeline.h
     compute/bend_kernel_args.h
     compute/collision_kernel_args.h
-    compute/distance_kernel_args.h)
+    compute/distance_kernel_args.h
+    compute/render_mapping_kernel_args.h)
   target_include_directories(apx_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(apx_backend_cuda PUBLIC apx_core)
   set_target_properties(

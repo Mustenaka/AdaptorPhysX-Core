@@ -1,0 +1,53 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "core/math_types.h"
+#include "core/particles.h"
+
+namespace apx {
+
+using RenderVertexId = std::uint32_t;
+
+struct RenderVertexBindingDesc final {
+  ParticleId particleA = 0;
+  ParticleId particleB = 0;
+  ParticleId particleC = 0;
+  float weightA = 0.0F;
+  float weightB = 0.0F;
+  float weightC = 0.0F;
+};
+
+class World;
+
+class RenderVertexBindingSet final {
+ public:
+  [[nodiscard]] std::size_t size() const noexcept { return particleAIds_.size(); }
+  [[nodiscard]] bool empty() const noexcept { return particleAIds_.empty(); }
+  [[nodiscard]] const std::vector<ParticleId>& particleAIds() const noexcept {
+    return particleAIds_;
+  }
+  [[nodiscard]] const std::vector<ParticleId>& particleBIds() const noexcept {
+    return particleBIds_;
+  }
+  [[nodiscard]] const std::vector<ParticleId>& particleCIds() const noexcept {
+    return particleCIds_;
+  }
+  [[nodiscard]] const std::vector<float>& weightsA() const noexcept { return weightsA_; }
+  [[nodiscard]] const std::vector<float>& weightsB() const noexcept { return weightsB_; }
+  [[nodiscard]] const std::vector<float>& weightsC() const noexcept { return weightsC_; }
+
+ private:
+  friend class World;
+
+  std::vector<ParticleId> particleAIds_;
+  std::vector<ParticleId> particleBIds_;
+  std::vector<ParticleId> particleCIds_;
+  std::vector<float> weightsA_;
+  std::vector<float> weightsB_;
+  std::vector<float> weightsC_;
+};
+
+}  // namespace apx

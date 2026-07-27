@@ -218,7 +218,11 @@ WorldResult World::runFixedSubstepCpu() noexcept {
     }
   }
 
-  return updateVelocitiesCpu();
+  result = updateVelocitiesCpu();
+  if (result != WorldResult::kSuccess) {
+    return result;
+  }
+  return evaluateRenderVertexBindingsCpu();
 }
 
 WorldResult World::step(float frameDeltaTime, std::uint32_t* outCompletedSubsteps) noexcept {

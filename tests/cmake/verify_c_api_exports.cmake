@@ -60,8 +60,10 @@ set(
   apxDestroyWorld
   apxGetAbiVersion
   apxGetBrokenClothDistanceConstraintIds
+  apxGetRenderVertexPositions
   apxMapParticleBuffer
   apxSetColliderProxies
+  apxSetRenderVertexBindings
   apxStep
   apxUnmapParticleBuffer)
 list(SORT expected)

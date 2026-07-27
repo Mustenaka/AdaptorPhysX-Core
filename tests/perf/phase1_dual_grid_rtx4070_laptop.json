@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "benchmark": "phase1_dual_grid_cloth_bend_100k",
+  "captured_date": "2026-07-27",
+  "tested_commit": "ea5251c790cb144ea4257742efdce2b177c9f141",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_memory_mib": 8188,
+    "driver": "596.49",
+    "vbios": "95.06.15.40.18",
+    "compute_capability": "8.9"
+  },
+  "toolchain": {
+    "cuda": "12.6.20",
+    "cuda_architecture": "sm_89",
+    "msvc": "19.44.35226",
+    "cmake": "3.30.2",
+    "generator": "Ninja 1.12.1",
+    "configuration": "Release"
+  },
+  "workload": {
+    "particles": 100000,
+    "grid": {
+      "columns": 400,
+      "rows": 250
+    },
+    "cloth_constraints": 298701,
+    "bend_constraints": 297405,
+    "render_bindings": 100000,
+    "fixed_top_row": true,
+    "fixed_dt": {
+      "numerator": 1,
+      "denominator": 120
+    },
+    "substeps_per_frame": 2,
+    "solver_iterations": 8,
+    "collision": false,
+    "gpu_resident": true,
+    "warmup_frames_per_window": 120,
+    "sample_frames_per_window": 600
+  },
+  "methodology": {
+    "clock": "std::chrono::steady_clock",
+    "timed_scope": "CudaDistancePipeline::step + CudaDistancePipeline::sync per frame",
+    "included": [
+      "integration",
+      "all-family lambda clear",
+      "cloth distance solver",
+      "isometric bend solver",
+      "velocity update",
+      "100000 stable-ID render binding evaluations",
+      "synchronization and sticky numerical-status check"
+    ],
+    "excluded": [
+      "world construction",
+      "constraint and binding generation",
+      "pipeline initialization and uploads",
+      "full state and render-position readback"
+    ],
+    "percentile": "nearest-rank p95 over sorted per-frame samples",
+    "window_count": 5,
+    "process_isolation": "one benchmark process per window",
+    "selection": "maximum per-window median; p95 is paired with the selected window",
+    "gate_authority": "absolute thresholds encoded by the fixed benchmark"
+  },
+  "observations": [
+    {
+      "id": "p1-3-k5-1",
+      "median_ms": 4.3249,
+      "p95_ms": 5.9438,
+      "median_fps": 231.2165,
+      "gate_pass": true
+    },
+    {
+      "id": "p1-3-k5-2",
+      "median_ms": 4.2147,
+      "p95_ms": 6.0709,
+      "median_fps": 237.2648,
+      "gate_pass": true
+    },
+    {
+      "id": "p1-3-k5-3",
+      "median_ms": 4.0349,
+      "p95_ms": 5.8063,
+      "median_fps": 247.8407,
+      "gate_pass": true
+    },
+    {
+      "id": "p1-3-k5-4",
+      "median_ms": 4.5977,
+      "p95_ms": 6.2712,
+      "median_fps": 217.4977,
+      "gate_pass": true
+    },
+    {
+      "id": "p1-3-k5-5",
+      "median_ms": 4.5914,
+      "p95_ms": 5.9316,
+      "median_fps": 217.7985,
+      "gate_pass": true
+    }
+  ],
+  "variability": {
+    "median_min_ms": 4.0349,
+    "median_max_ms": 4.5977,
+    "median_peak_to_peak_percent_of_min": 13.9483,
+    "note": "Laptop thermal, boost, power, and concurrent system load can dominate percentage deltas."
+  },
+  "result": {
+    "selection": "maximum per-window median",
+    "selected_window": "p1-3-k5-4",
+    "median_ms": 4.5977,
+    "p95_ms": 6.2712,
+    "median_fps": 217.4977
+  },
+  "gate": {
+    "median_max_ms_inclusive": 8.0,
+    "p95_max_ms_exclusive": 16.667,
+    "passed": true
+  }
+}
