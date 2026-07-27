@@ -2,6 +2,7 @@ LIBRARY adaptorphysx
 EXPORTS
   apxGetAbiVersion
   apxCreateWorld
+  apxCreateWorldWithParticleCapacity
   apxDestroyWorld
   apxAddParticles
   apxAddDistanceConstraints
@@ -15,6 +16,7 @@ EXPORTS
   apxGetRenderVertexPositions
   apxGetRenderVertexNormals
   apxCut
+  apxGetLastCutDetails
   apxSetColliderProxies
   apxStep
   apxMapParticleBuffer

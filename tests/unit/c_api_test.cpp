@@ -223,7 +223,7 @@ void expectCutQueryContract(ApxBackendKind backend) {
   desc.gravity = {};
 
   WorldOwner world;
-  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxCreateWorldWithParticleCapacity(&desc, 6U, &world.handle), APX_RESULT_SUCCESS);
   const std::array<ApxParticleDesc, 5> particles{{
       {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{0.125F, 0.0F, 0.0F}, 1.0F},
       {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{0.25F, 0.0F, 0.0F}, 1.0F},
@@ -254,6 +254,12 @@ void expectCutQueryContract(ApxBackendKind backend) {
       0.1F,
   };
   ApxCutResult result{77, 88, 99, 111};
+  std::uint32_t cutConstraintCount = UINT32_MAX;
+  std::uint32_t affectedParticleCount = UINT32_MAX;
+  std::uint32_t activatedParticleCount = UINT32_MAX;
+  EXPECT_EQ(apxGetLastCutDetails(world.handle, nullptr, 0, &cutConstraintCount, nullptr, 0,
+                                 &affectedParticleCount, nullptr, 0, &activatedParticleCount),
+            APX_RESULT_INVALID_STATE);
   EXPECT_EQ(apxCut(world.handle, &query, &result), APX_RESULT_INVALID_STATE);
   EXPECT_EQ(result.cutId, 77U);
   ASSERT_EQ(apxStep(world.handle, desc.fixedTimeStep * 0.5F), APX_RESULT_SUCCESS);
@@ -262,6 +268,32 @@ void expectCutQueryContract(ApxBackendKind backend) {
   EXPECT_EQ(result.cutConstraintCount, 2U);
   EXPECT_EQ(result.splitParticleCount, 1U);
   EXPECT_EQ(result.firstSplitParticleId, 5U);
+
+  ASSERT_EQ(apxGetLastCutDetails(world.handle, nullptr, 0, &cutConstraintCount, nullptr, 0,
+                                 &affectedParticleCount, nullptr, 0, &activatedParticleCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(cutConstraintCount, 2U);
+  EXPECT_EQ(affectedParticleCount, 3U);
+  EXPECT_EQ(activatedParticleCount, 1U);
+
+  std::array<std::uint32_t, 2> cutConstraintIds{{77U, 88U}};
+  std::array<std::uint32_t, 3> affectedParticleIds{{77U, 88U, 99U}};
+  std::array<std::uint32_t, 1> activatedParticleIds{{77U}};
+  EXPECT_EQ(apxGetLastCutDetails(world.handle, cutConstraintIds.data(), 1, &cutConstraintCount,
+                                 affectedParticleIds.data(), 3, &affectedParticleCount,
+                                 activatedParticleIds.data(), 1, &activatedParticleCount),
+            APX_RESULT_CAPACITY_EXCEEDED);
+  EXPECT_EQ(cutConstraintIds, (std::array<std::uint32_t, 2>{77U, 88U}));
+  EXPECT_EQ(affectedParticleIds, (std::array<std::uint32_t, 3>{77U, 88U, 99U}));
+  EXPECT_EQ(activatedParticleIds, (std::array<std::uint32_t, 1>{77U}));
+
+  ASSERT_EQ(apxGetLastCutDetails(world.handle, cutConstraintIds.data(), 2, &cutConstraintCount,
+                                 affectedParticleIds.data(), 3, &affectedParticleCount,
+                                 activatedParticleIds.data(), 1, &activatedParticleCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(cutConstraintIds, (std::array<std::uint32_t, 2>{2U, 3U}));
+  EXPECT_EQ(affectedParticleIds, (std::array<std::uint32_t, 3>{0U, 3U, 4U}));
+  EXPECT_EQ(activatedParticleIds, (std::array<std::uint32_t, 1>{5U}));
 
   ApxBufferView view{};
   ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
@@ -288,6 +320,31 @@ void expectCutQueryContract(ApxBackendKind backend) {
   EXPECT_EQ(result.cutId, 77U);
   EXPECT_EQ(apxCut(world.handle, nullptr, &result), APX_RESULT_INVALID_ARGUMENT);
   EXPECT_EQ(apxCut(world.handle, &query, nullptr), APX_RESULT_INVALID_ARGUMENT);
+
+  WorldOwner exhausted;
+  ASSERT_EQ(apxCreateWorldWithParticleCapacity(&desc, 5U, &exhausted.handle), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxAddParticles(exhausted.handle, particles.data(),
+                            static_cast<std::uint32_t>(particles.size()), &firstParticle),
+            APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxAddClothDistanceConstraints(exhausted.handle, constraints.data(),
+                                           static_cast<std::uint32_t>(constraints.size()),
+                                           &firstConstraint),
+            APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(exhausted.handle, desc.fixedTimeStep * 0.5F), APX_RESULT_SUCCESS);
+  ApxCutResult capacityOutput{77U, 88U, 99U, 111U};
+  EXPECT_EQ(apxCut(exhausted.handle, &query, &capacityOutput), APX_RESULT_CAPACITY_EXCEEDED);
+  EXPECT_EQ(capacityOutput.cutId, 77U);
+  EXPECT_EQ(apxGetLastCutDetails(exhausted.handle, nullptr, 0, &cutConstraintCount, nullptr, 0,
+                                 &affectedParticleCount, nullptr, 0, &activatedParticleCount),
+            APX_RESULT_INVALID_STATE);
+  ApxBufferView exhaustedView{};
+  ASSERT_EQ(apxMapParticleBuffer(exhausted.handle, &exhaustedView), APX_RESULT_SUCCESS);
+  EXPECT_EQ(exhaustedView.elementCount, 5U);
+  ASSERT_EQ(apxUnmapParticleBuffer(exhausted.handle), APX_RESULT_SUCCESS);
+  brokenCount = UINT32_MAX;
+  ASSERT_EQ(apxGetBrokenClothDistanceConstraintIds(exhausted.handle, nullptr, 0, &brokenCount),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(brokenCount, 0U);
 }
 
 TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
@@ -297,7 +354,7 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
   EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
-  EXPECT_EQ(APX_ABI_VERSION_MINOR, 4U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 5U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -330,9 +387,32 @@ TEST(CApiWorld, ValidatesDescriptorWithoutOverwritingOutput) {
   EXPECT_EQ(apxCreateWorld(&desc, &output), APX_RESULT_INVALID_ARGUMENT);
   EXPECT_EQ(output, sentinel);
 
+  desc = makeWorldDesc();
+  EXPECT_EQ(apxCreateWorldWithParticleCapacity(&desc, 0U, &output), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+  EXPECT_EQ(apxCreateWorldWithParticleCapacity(&desc, desc.initialParticleCapacity - 1U, &output),
+            APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(output, sentinel);
+
   EXPECT_EQ(apxCreateWorld(nullptr, &output), APX_RESULT_INVALID_ARGUMENT);
   EXPECT_EQ(apxCreateWorld(&desc, nullptr), APX_RESULT_INVALID_ARGUMENT);
   EXPECT_EQ(apxDestroyWorld(nullptr), APX_RESULT_INVALID_HANDLE);
+}
+
+TEST(CApiWorld, LegacyCreateKeepsInitialCapacityAsReserveOnly) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.initialParticleCapacity = 1;
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 2> particles{{
+      {ApxVec3{0.0F, 0.0F, 0.0F}, ApxVec3{}, 1.0F},
+      {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{}, 1.0F},
+  }};
+  std::uint32_t firstParticle = UINT32_MAX;
+  EXPECT_EQ(apxAddParticles(world.handle, particles.data(),
+                            static_cast<std::uint32_t>(particles.size()), &firstParticle),
+            APX_RESULT_SUCCESS);
+  EXPECT_EQ(firstParticle, 0U);
 }
 
 #if !APX_TEST_HAS_CUDA

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/constraints/cloth_constraint.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 
@@ -22,6 +23,12 @@ struct CutResult final {
   ParticleId firstSplitParticleId = UINT32_MAX;
 };
 
+struct CutDetails final {
+  std::vector<ClothDistanceConstraintId> deactivatedConstraintIds;
+  std::vector<ParticleId> affectedParticleIds;
+  std::vector<ParticleId> activatedParticleIds;
+};
+
 enum class CutApplyResult : std::uint8_t {
   kSuccess = 0,
   kInvalidArgument,
@@ -37,6 +44,7 @@ struct RuntimeCutState final {
   std::vector<Vec3> previousPositions;
   std::vector<Vec3> velocities;
   std::vector<float> inverseMasses;
+  std::vector<std::uint32_t> particleActiveFlags;
 
   std::vector<ParticleId> clothParticleAIds;
   std::vector<ParticleId> clothParticleBIds;
@@ -53,6 +61,7 @@ struct RuntimeCutState final {
 
   std::vector<std::uint32_t> splitFlags;
   std::uint32_t initialParticleCount = 0;
+  std::uint32_t maximumParticleCount = 0;
 };
 
 [[nodiscard]] bool canonicalizeCutQuery(const CutQuery& query, CutQuery* outCanonical) noexcept;
@@ -60,6 +69,7 @@ struct RuntimeCutState final {
 // Applies one query in stable constraint/source-particle order. The input state
 // is mutated only on success; invalid input and capacity failure preserve it.
 [[nodiscard]] CutApplyResult applyCutQuery(const CutQuery& query, std::uint32_t cutId,
-                                           RuntimeCutState* state, CutResult* outResult);
+                                           RuntimeCutState* state, CutResult* outResult,
+                                           CutDetails* outDetails = nullptr);
 
 }  // namespace apx

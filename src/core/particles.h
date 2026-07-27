@@ -33,6 +33,9 @@ class ParticleSoA final {
   }
   [[nodiscard]] const std::vector<Vec3>& velocities() const noexcept { return velocities_; }
   [[nodiscard]] const std::vector<float>& invMasses() const noexcept { return invMasses_; }
+  [[nodiscard]] const std::vector<std::uint32_t>& activeFlags() const noexcept {
+    return activeFlags_;
+  }
 
  private:
   friend class World;
@@ -70,6 +73,10 @@ class ParticleSoA final {
   std::vector<Vec3> previousPositions_;
   std::vector<Vec3> velocities_;
   std::vector<float> invMasses_;
+  // Slots beyond size() are the sealed runtime activation pool. Active IDs
+  // always form a prefix, so solver dispatch can keep using size() while this
+  // mask makes the inactive->active state transition explicit and auditable.
+  std::vector<std::uint32_t> activeFlags_;
 };
 
 }  // namespace apx

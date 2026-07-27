@@ -1,5 +1,6 @@
 #include "core/world.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -30,7 +31,11 @@ bool isValidWorldConfig(const WorldConfig& config) noexcept {
          std::isfinite(fixedTimeStepSquared) && fixedTimeStepSquared > 0.0F &&
          config.solverIterations > 0 && isFinite(config.gravity) && collisionConfigValid &&
          config.initialParticleCapacity <=
-             static_cast<std::size_t>(std::numeric_limits<ParticleId>::max());
+             static_cast<std::size_t>(std::numeric_limits<ParticleId>::max()) &&
+         config.maximumParticleCapacity <=
+             static_cast<std::size_t>(std::numeric_limits<ParticleId>::max()) &&
+         (config.maximumParticleCapacity == 0 ||
+          config.initialParticleCapacity <= config.maximumParticleCapacity);
 }
 
 World::World(WorldConfig config) : config_(config) {
@@ -38,14 +43,22 @@ World::World(WorldConfig config) : config_(config) {
     throw std::invalid_argument("invalid AdaptorPhysX world configuration");
   }
 
-  if (config_.initialParticleCapacity > 0) {
-    particles_.positions_.reserve(config_.initialParticleCapacity);
-    particles_.previousPositions_.reserve(config_.initialParticleCapacity);
-    particles_.velocities_.reserve(config_.initialParticleCapacity);
-    particles_.invMasses_.reserve(config_.initialParticleCapacity);
+  const std::size_t allocationCapacity = config_.maximumParticleCapacity != 0
+                                             ? config_.maximumParticleCapacity
+                                             : config_.initialParticleCapacity;
+  if (allocationCapacity > 0) {
+    particles_.positions_.reserve(allocationCapacity);
+    particles_.previousPositions_.reserve(allocationCapacity);
+    particles_.velocities_.reserve(allocationCapacity);
+    particles_.invMasses_.reserve(allocationCapacity);
+    if (config_.maximumParticleCapacity != 0) {
+      particles_.activeFlags_.assign(config_.maximumParticleCapacity, 0U);
+    } else {
+      particles_.activeFlags_.reserve(allocationCapacity);
+    }
     if (config_.particleRadius > 0.0F) {
-      collisionPositionScratch_.reserve(config_.initialParticleCapacity);
-      collisionSpatialHashEntries_.reserve(config_.initialParticleCapacity);
+      collisionPositionScratch_.reserve(allocationCapacity);
+      collisionSpatialHashEntries_.reserve(allocationCapacity);
     }
   }
 
@@ -64,7 +77,9 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
     return WorldResult::kInvalidArgument;
   }
 
-  if (!particles_.canAppend(count)) {
+  if (!particles_.canAppend(count) ||
+      (config_.maximumParticleCapacity != 0 &&
+       count > config_.maximumParticleCapacity - particles_.size())) {
     return WorldResult::kCapacityExceeded;
   }
 
@@ -82,6 +97,12 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
 
   const auto firstParticleId = static_cast<ParticleId>(particles_.size());
   particles_.appendValidated(particles, count);
+  if (config_.maximumParticleCapacity == 0) {
+    particles_.activeFlags_.resize(newSize, 1U);
+  } else {
+    std::fill(particles_.activeFlags_.begin() + firstParticleId,
+              particles_.activeFlags_.begin() + newSize, 1U);
+  }
   if (config_.particleRadius > 0.0F) {
     collisionPositionScratch_.resize(newSize);
     collisionSpatialHashEntries_.resize(newSize);

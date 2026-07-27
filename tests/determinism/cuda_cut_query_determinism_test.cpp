@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -37,6 +38,7 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   config.fixedTimeStep = 1.0F / 120.0F;
   config.solverIterations = 4;
   config.gravity = {0.0F, -0.25F, 0.0F};
+  config.maximumParticleCapacity = 6;
   World world(config);
   const std::array<ParticleDesc, 5> particles{{
       {{0.0F, 0.0F, 0.0F}, {0.125F, 0.0F, 0.0F}, 1.0F},
@@ -70,21 +72,31 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   };
 }
 
-[[nodiscard]] std::uint64_t stateHash(const DistancePipelineSnapshot& state, const CutResult& cut) {
+[[nodiscard]] CutQuery noHitQuery() {
+  CutQuery query = cutQuery();
+  query.start.x = 10.0F;
+  query.end.x = 10.0F;
+  return query;
+}
+
+[[nodiscard]] std::uint64_t stateHash(const DistancePipelineSnapshot& state,
+                                      const std::array<CutResult, 2>& cuts,
+                                      const CutDetails& details) {
   std::uint64_t hash = kFnvOffsetBasis;
   hashVector(hash, state.positions);
   hashVector(hash, state.previousPositions);
   hashVector(hash, state.velocities);
   hashVector(hash, state.inverseMasses);
+  hashVector(hash, state.particleActiveFlags);
   hashVector(hash, state.clothParticleAIds);
   hashVector(hash, state.clothParticleBIds);
   hashVector(hash, state.clothActiveFlags);
   hashVector(hash, state.clothLambdas);
   hashVector(hash, state.clothConstraintOrder);
-  hashBytes(hash, &cut.cutId, sizeof(cut.cutId));
-  hashBytes(hash, &cut.cutConstraintCount, sizeof(cut.cutConstraintCount));
-  hashBytes(hash, &cut.splitParticleCount, sizeof(cut.splitParticleCount));
-  hashBytes(hash, &cut.firstSplitParticleId, sizeof(cut.firstSplitParticleId));
+  hashBytes(hash, cuts.data(), cuts.size() * sizeof(CutResult));
+  hashVector(hash, details.deactivatedConstraintIds);
+  hashVector(hash, details.affectedParticleIds);
+  hashVector(hash, details.activatedParticleIds);
   return hash;
 }
 
@@ -94,14 +106,15 @@ TEST(CutQueryCudaDeterminism, RepeatedPipelinesMatchEveryFrameForSixtyFrames) {
   std::unique_ptr<CudaDistancePipeline> second;
   ASSERT_EQ(CudaDistancePipeline::create(source, &first), Result::kSuccess);
   ASSERT_EQ(CudaDistancePipeline::create(source, &second), Result::kSuccess);
-  CutResult firstCut{};
-  CutResult secondCut{};
-  ASSERT_EQ(first->cut(cutQuery(), &firstCut), Result::kSuccess);
-  ASSERT_EQ(second->cut(cutQuery(), &secondCut), Result::kSuccess);
-  EXPECT_EQ(firstCut.cutId, secondCut.cutId);
-  EXPECT_EQ(firstCut.cutConstraintCount, secondCut.cutConstraintCount);
-  EXPECT_EQ(firstCut.splitParticleCount, secondCut.splitParticleCount);
-  EXPECT_EQ(firstCut.firstSplitParticleId, secondCut.firstSplitParticleId);
+  std::array<CutResult, 2> firstCuts{};
+  std::array<CutResult, 2> secondCuts{};
+  ASSERT_EQ(first->cut(noHitQuery(), &firstCuts[0]), Result::kSuccess);
+  ASSERT_EQ(second->cut(noHitQuery(), &secondCuts[0]), Result::kSuccess);
+  ASSERT_EQ(first->cut(cutQuery(), &firstCuts[1]), Result::kSuccess);
+  ASSERT_EQ(second->cut(cutQuery(), &secondCuts[1]), Result::kSuccess);
+  EXPECT_EQ(firstCuts[0].cutId, 0U);
+  EXPECT_EQ(firstCuts[1].cutId, 1U);
+  EXPECT_EQ(std::memcmp(firstCuts.data(), secondCuts.data(), sizeof(firstCuts)), 0);
   ASSERT_EQ(first->particleCount(), 6U);
   ASSERT_EQ(second->particleCount(), 6U);
 
@@ -112,7 +125,8 @@ TEST(CutQueryCudaDeterminism, RepeatedPipelinesMatchEveryFrameForSixtyFrames) {
     DistancePipelineSnapshot secondState;
     ASSERT_EQ(first->download(&firstState), Result::kSuccess);
     ASSERT_EQ(second->download(&secondState), Result::kSuccess);
-    EXPECT_EQ(stateHash(firstState, firstCut), stateHash(secondState, secondCut));
+    EXPECT_EQ(stateHash(firstState, firstCuts, first->lastCutDetails()),
+              stateHash(secondState, secondCuts, second->lastCutDetails()));
   }
 }
 

@@ -48,6 +48,7 @@ static_assert(kActiveParticleCount == 100250);
   config.gravity = Vec3{};
   config.initialParticleCapacity = kInitialParticleCount;
   config.particleRadius = kParticleRadius;
+  config.maximumParticleCapacity = kActiveParticleCount;
   World world(config);
 
   std::vector<ParticleDesc> particles(kInitialParticleCount);
@@ -112,10 +113,12 @@ TEST(CudaSeamSelfCollisionHundredThousandBenchmark, MeetsPhaseOneStableRealtimeG
   std::unique_ptr<CudaDistancePipeline> pipeline;
   ASSERT_EQ(CudaDistancePipeline::create(source, &pipeline), Result::kSuccess);
 
+  const BackendStats statsBeforeCut = pipeline->backendStats();
   CutResult cut{};
   const auto cutBegin = std::chrono::steady_clock::now();
   ASSERT_EQ(pipeline->cut(seamQuery(), &cut), Result::kSuccess);
   const auto cutEnd = std::chrono::steady_clock::now();
+  const BackendStats statsAfterCut = pipeline->backendStats();
   const double cutMilliseconds =
       std::chrono::duration<double, std::milli>(cutEnd - cutBegin).count();
   ASSERT_EQ(cut.cutId, 0U);
@@ -123,6 +126,8 @@ TEST(CudaSeamSelfCollisionHundredThousandBenchmark, MeetsPhaseOneStableRealtimeG
   ASSERT_EQ(cut.splitParticleCount, kSplitParticleCount);
   ASSERT_EQ(cut.firstSplitParticleId, kInitialParticleCount);
   ASSERT_EQ(pipeline->particleCount(), kActiveParticleCount);
+  ASSERT_EQ(statsAfterCut.liveBuffers, statsBeforeCut.liveBuffers);
+  ASSERT_EQ(statsAfterCut.allocatedBytes, statsBeforeCut.allocatedBytes);
 
   CollisionDiagnostics contacts;
   ASSERT_EQ(pipeline->collectCollisionDiagnostics(&contacts), Result::kSuccess);
@@ -164,7 +169,7 @@ TEST(CudaSeamSelfCollisionHundredThousandBenchmark, MeetsPhaseOneStableRealtimeG
             << kInitialParticleCount << ",\"split_particles\":" << kSplitParticleCount
             << ",\"active_particles\":" << kActiveParticleCount
             << ",\"cloth_constraints\":" << kClothConstraintCount
-            << ",\"cut_event_ms\":" << cutMilliseconds
+            << ",\"cut_event_ms\":" << cutMilliseconds << ",\"cut_device_reallocation\":false"
             << ",\"fixed_dt_numerator\":1,\"fixed_dt_denominator\":120"
             << ",\"substeps_per_frame\":" << kSubstepsPerFrame
             << ",\"solver_iterations\":" << kSolverIterationCount

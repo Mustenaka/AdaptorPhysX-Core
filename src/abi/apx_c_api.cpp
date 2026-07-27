@@ -54,6 +54,7 @@ struct ApxWorld final {
   ApxWorldPhase phase = ApxWorldPhase::kBuilding;
   ApxResult terminalResult = APX_RESULT_INVALID_STATE;
   bool mapped = false;
+  bool hasLastCutDetails = false;
 };
 
 namespace {
@@ -302,6 +303,44 @@ template <typename Function>
   return converted;
 }
 
+[[nodiscard]] ApxResult createWorldWithMaximum(const ApxWorldDesc* desc,
+                                               std::uint32_t maximumParticleCapacity,
+                                               ApxWorldHandle* outWorld) {
+  if (desc == nullptr || outWorld == nullptr || desc->structSize != sizeof(ApxWorldDesc) ||
+      !hasZeroReservedFields(*desc)) {
+    return APX_RESULT_INVALID_ARGUMENT;
+  }
+  if (desc->backend != APX_BACKEND_CPU && desc->backend != APX_BACKEND_CUDA) {
+    return APX_RESULT_INVALID_ARGUMENT;
+  }
+  if (maximumParticleCapacity != 0 && maximumParticleCapacity < desc->initialParticleCapacity) {
+    return APX_RESULT_INVALID_ARGUMENT;
+  }
+
+  const apx::WorldConfig config{
+      desc->fixedTimeStep,           desc->solverIterations, toCore(desc->gravity),
+      desc->initialParticleCapacity, desc->particleRadius,   maximumParticleCapacity,
+  };
+  if (!apx::isValidWorldConfig(config)) {
+    return APX_RESULT_INVALID_ARGUMENT;
+  }
+
+  if (desc->backend == APX_BACKEND_CUDA) {
+#if APX_HAS_CUDA
+    if (apx::compute::cuda::backendProbe() != 0) {
+      return APX_RESULT_BACKEND_ERROR;
+    }
+#else
+    return APX_RESULT_UNSUPPORTED;
+#endif
+  }
+
+  auto coreWorld = std::make_unique<apx::World>(config);
+  auto handle = std::make_unique<ApxWorld>(desc->backend, std::move(coreWorld));
+  *outWorld = handle.release();
+  return APX_RESULT_SUCCESS;
+}
+
 }  // namespace
 
 extern "C" APX_API ApxResult APX_CALL apxGetAbiVersion(std::uint32_t* outMajor,
@@ -318,37 +357,21 @@ extern "C" APX_API ApxResult APX_CALL apxGetAbiVersion(std::uint32_t* outMajor,
 
 extern "C" APX_API ApxResult APX_CALL apxCreateWorld(const ApxWorldDesc* desc,
                                                      ApxWorldHandle* outWorld) APX_NOEXCEPT {
+  // Preserve the published entry point's reserve-only initial capacity
+  // semantics. Runtime activation is opt-in through the additive fixed-capacity
+  // creation entry point below.
+  return guardExceptions(nullptr,
+                         [&]() -> ApxResult { return createWorldWithMaximum(desc, 0, outWorld); });
+}
+
+extern "C" APX_API ApxResult APX_CALL
+apxCreateWorldWithParticleCapacity(const ApxWorldDesc* desc, std::uint32_t maximumParticleCapacity,
+                                   ApxWorldHandle* outWorld) APX_NOEXCEPT {
   return guardExceptions(nullptr, [&]() -> ApxResult {
-    if (desc == nullptr || outWorld == nullptr || desc->structSize != sizeof(ApxWorldDesc) ||
-        !hasZeroReservedFields(*desc)) {
+    if (maximumParticleCapacity == 0) {
       return APX_RESULT_INVALID_ARGUMENT;
     }
-    if (desc->backend != APX_BACKEND_CPU && desc->backend != APX_BACKEND_CUDA) {
-      return APX_RESULT_INVALID_ARGUMENT;
-    }
-
-    const apx::WorldConfig config{
-        desc->fixedTimeStep,           desc->solverIterations, toCore(desc->gravity),
-        desc->initialParticleCapacity, desc->particleRadius,
-    };
-    if (!apx::isValidWorldConfig(config)) {
-      return APX_RESULT_INVALID_ARGUMENT;
-    }
-
-    if (desc->backend == APX_BACKEND_CUDA) {
-#if APX_HAS_CUDA
-      if (apx::compute::cuda::backendProbe() != 0) {
-        return APX_RESULT_BACKEND_ERROR;
-      }
-#else
-      return APX_RESULT_UNSUPPORTED;
-#endif
-    }
-
-    auto coreWorld = std::make_unique<apx::World>(config);
-    auto handle = std::make_unique<ApxWorld>(desc->backend, std::move(coreWorld));
-    *outWorld = handle.release();
-    return APX_RESULT_SUCCESS;
+    return createWorldWithMaximum(desc, maximumParticleCapacity, outWorld);
   });
 }
 
@@ -753,8 +776,71 @@ extern "C" APX_API ApxResult APX_CALL apxCut(ApxWorldHandle world, const ApxCutQ
           cutResult.splitParticleCount,
           cutResult.firstSplitParticleId,
       };
+      world->hasLastCutDetails = true;
     }
     return commitResult(world, result);
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxGetLastCutDetails(
+    ApxWorldHandle world, std::uint32_t* outConstraintIds, std::uint32_t constraintCapacity,
+    std::uint32_t* outConstraintCount, std::uint32_t* outAffectedParticleIds,
+    std::uint32_t affectedParticleCapacity, std::uint32_t* outAffectedParticleCount,
+    std::uint32_t* outActivatedParticleIds, std::uint32_t activatedParticleCapacity,
+    std::uint32_t* outActivatedParticleCount) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateUsableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (!world->hasLastCutDetails) {
+      return APX_RESULT_INVALID_STATE;
+    }
+    if (outConstraintCount == nullptr || outAffectedParticleCount == nullptr ||
+        outActivatedParticleCount == nullptr ||
+        (outConstraintIds == nullptr && constraintCapacity != 0) ||
+        (outAffectedParticleIds == nullptr && affectedParticleCapacity != 0) ||
+        (outActivatedParticleIds == nullptr && activatedParticleCapacity != 0)) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const apx::CutDetails* details = nullptr;
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      details = &world->cudaPipeline->lastCutDetails();
+    } else
+#endif
+    {
+      details = &world->stagingOrCpuWorld->lastCutDetails();
+    }
+    const auto constraintCount =
+        static_cast<std::uint32_t>(details->deactivatedConstraintIds.size());
+    const auto affectedCount = static_cast<std::uint32_t>(details->affectedParticleIds.size());
+    const auto activatedCount = static_cast<std::uint32_t>(details->activatedParticleIds.size());
+    *outConstraintCount = constraintCount;
+    *outAffectedParticleCount = affectedCount;
+    *outActivatedParticleCount = activatedCount;
+    if (outConstraintIds == nullptr && outAffectedParticleIds == nullptr &&
+        outActivatedParticleIds == nullptr) {
+      return APX_RESULT_SUCCESS;
+    }
+    if (constraintCapacity < constraintCount || affectedParticleCapacity < affectedCount ||
+        activatedParticleCapacity < activatedCount) {
+      return APX_RESULT_CAPACITY_EXCEEDED;
+    }
+    if (!details->deactivatedConstraintIds.empty()) {
+      std::copy(details->deactivatedConstraintIds.begin(), details->deactivatedConstraintIds.end(),
+                outConstraintIds);
+    }
+    if (!details->affectedParticleIds.empty()) {
+      std::copy(details->affectedParticleIds.begin(), details->affectedParticleIds.end(),
+                outAffectedParticleIds);
+    }
+    if (!details->activatedParticleIds.empty()) {
+      std::copy(details->activatedParticleIds.begin(), details->activatedParticleIds.end(),
+                outActivatedParticleIds);
+    }
+    return APX_RESULT_SUCCESS;
   });
 }
 

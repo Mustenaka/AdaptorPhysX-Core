@@ -35,6 +35,7 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   config.fixedTimeStep = 1.0F / 120.0F;
   config.solverIterations = 4;
   config.gravity = {0.0F, -0.25F, 0.0F};
+  config.maximumParticleCapacity = 6;
   World world(config);
   const std::array<ParticleDesc, 5> particles{{
       {{0.0F, 0.0F, 0.0F}, {0.125F, 0.0F, 0.0F}, 1.0F},
@@ -68,12 +69,20 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   };
 }
 
-[[nodiscard]] std::uint64_t stateHash(const World& world, const CutResult& cut) {
+[[nodiscard]] CutQuery noHitQuery() {
+  CutQuery query = cutQuery();
+  query.start.x = 10.0F;
+  query.end.x = 10.0F;
+  return query;
+}
+
+[[nodiscard]] std::uint64_t stateHash(const World& world, const std::array<CutResult, 2>& cuts) {
   std::uint64_t hash = kFnvOffsetBasis;
   hashVector(hash, world.particles().positions());
   hashVector(hash, world.particles().previousPositions());
   hashVector(hash, world.particles().velocities());
   hashVector(hash, world.particles().invMasses());
+  hashVector(hash, world.particles().activeFlags());
   hashVector(hash, world.clothDistanceConstraints().particleAIds());
   hashVector(hash, world.clothDistanceConstraints().particleBIds());
   hashVector(hash, world.clothDistanceConstraints().activeFlags());
@@ -81,22 +90,25 @@ void hashVector(std::uint64_t& hash, const std::vector<Element>& values) {
   for (const ConstraintColorGroup& group : world.clothDistanceConstraintSchedule().colorGroups()) {
     hashVector(hash, group);
   }
-  hashBytes(hash, &cut.cutId, sizeof(cut.cutId));
-  hashBytes(hash, &cut.cutConstraintCount, sizeof(cut.cutConstraintCount));
-  hashBytes(hash, &cut.splitParticleCount, sizeof(cut.splitParticleCount));
-  hashBytes(hash, &cut.firstSplitParticleId, sizeof(cut.firstSplitParticleId));
+  hashBytes(hash, cuts.data(), cuts.size() * sizeof(CutResult));
+  hashVector(hash, world.lastCutDetails().deactivatedConstraintIds);
+  hashVector(hash, world.lastCutDetails().affectedParticleIds);
+  hashVector(hash, world.lastCutDetails().activatedParticleIds);
   return hash;
 }
 
 [[nodiscard]] std::vector<std::uint64_t> runTrace() {
   World world = makeWorld();
-  CutResult cut{};
-  EXPECT_EQ(world.cut(cutQuery(), &cut), WorldResult::kSuccess);
+  std::array<CutResult, 2> cuts{};
+  EXPECT_EQ(world.cut(noHitQuery(), &cuts[0]), WorldResult::kSuccess);
+  EXPECT_EQ(world.cut(cutQuery(), &cuts[1]), WorldResult::kSuccess);
+  EXPECT_EQ(cuts[0].cutId, 0U);
+  EXPECT_EQ(cuts[1].cutId, 1U);
   std::vector<std::uint64_t> trace;
   trace.reserve(60);
   for (std::uint32_t frame = 0; frame < 60; ++frame) {
     EXPECT_EQ(world.step(1.0F / 60.0F), WorldResult::kSuccess);
-    trace.push_back(stateHash(world, cut));
+    trace.push_back(stateHash(world, cuts));
   }
   return trace;
 }

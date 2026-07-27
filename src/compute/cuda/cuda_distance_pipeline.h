@@ -22,6 +22,7 @@ struct DistancePipelineSnapshot final {
   std::vector<Vec3> previousPositions;
   std::vector<Vec3> velocities;
   std::vector<float> inverseMasses;
+  std::vector<std::uint32_t> particleActiveFlags;
   std::vector<float> lambdas;
   std::vector<std::uint32_t> particleAIds;
   std::vector<std::uint32_t> particleBIds;
@@ -100,6 +101,9 @@ class CudaDistancePipeline final {
   [[nodiscard]] std::size_t bendConstraintCount() const noexcept;
   [[nodiscard]] std::size_t renderVertexCount() const noexcept;
   [[nodiscard]] RenderOutputBuffers renderOutputBuffers() const noexcept;
+  [[nodiscard]] const CutDetails& lastCutDetails() const noexcept;
+  [[nodiscard]] const std::vector<std::uint32_t>& particleActiveFlags() const noexcept;
+  [[nodiscard]] BackendStats backendStats() const noexcept;
   [[nodiscard]] float accumulatedTime() const noexcept;
   [[nodiscard]] std::uint64_t completedSubstepCount() const noexcept;
   [[nodiscard]] std::uint64_t enqueuedLambdaClearCount() const noexcept;

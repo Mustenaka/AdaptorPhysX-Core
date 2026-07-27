@@ -66,6 +66,7 @@ static_assert(kRenderTriangleCount == 198702);
   config.solverIterations = kSolverIterationCount;
   config.gravity = {0.0F, -9.81F, 0.0F};
   config.initialParticleCapacity = kParticleCount;
+  config.maximumParticleCapacity = kParticleCount;
   World world(config);
   std::vector<ParticleDesc> particles;
   particles.reserve(kParticleCount);

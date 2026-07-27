@@ -25,6 +25,9 @@ struct WorldConfig final {
   std::size_t initialParticleCapacity = 0;
   // A zero radius disables all Phase 0 collision work.
   float particleRadius = 0.0F;
+  // Zero preserves the legacy building-only growth path and provides no
+  // runtime split slots. Non-zero fixes the sealed particle slot pool.
+  std::size_t maximumParticleCapacity = 0;
 };
 
 enum class WorldResult : std::uint8_t {
@@ -82,6 +85,7 @@ class World final {
   [[nodiscard]] const std::vector<Vec3>& renderVertexNormals() const noexcept {
     return renderVertexNormals_;
   }
+  [[nodiscard]] const CutDetails& lastCutDetails() const noexcept { return lastCutDetails_; }
   [[nodiscard]] float collisionInverseCellWidth() const noexcept {
     return collisionInverseCellWidth_;
   }
@@ -180,6 +184,7 @@ class World final {
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   std::vector<std::uint32_t> cutSplitFlags_;
+  CutDetails lastCutDetails_;
   std::uint32_t cutInitialParticleCount_ = 0;
   std::uint64_t nextCutId_ = 0;
   bool cutTopologySealed_ = false;
