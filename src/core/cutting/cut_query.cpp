@@ -406,6 +406,15 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   BendConstraintSchedule nextBendSchedule;
   nextBendSchedule.rebuild(bendParticipants, state.positions.size());
 
+  const bool collisionScratchGrows =
+      config_.particleRadius > 0.0F && state.positions.size() != particles_.size();
+  std::vector<Vec3> nextCollisionPositionScratch;
+  std::vector<SpatialHashEntry> nextCollisionSpatialHashEntries;
+  if (collisionScratchGrows) {
+    nextCollisionPositionScratch.resize(state.positions.size());
+    nextCollisionSpatialHashEntries.resize(state.positions.size());
+  }
+
   particles_.positions_ = std::move(state.positions);
   particles_.previousPositions_ = std::move(state.previousPositions);
   particles_.velocities_ = std::move(state.velocities);
@@ -425,6 +434,10 @@ WorldResult World::cut(const CutQuery& query, CutResult* outResult) {
   cutInitialParticleCount_ = state.initialParticleCount;
   cutSplitFlags_ = std::move(state.splitFlags);
   cutTopologySealed_ = true;
+  if (collisionScratchGrows) {
+    collisionPositionScratch_ = std::move(nextCollisionPositionScratch);
+    collisionSpatialHashEntries_ = std::move(nextCollisionSpatialHashEntries);
+  }
   ++nextCutId_;
   *outResult = result;
   return WorldResult::kSuccess;
