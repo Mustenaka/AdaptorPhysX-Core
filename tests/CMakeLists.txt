@@ -146,6 +146,12 @@ apx_add_gtest(apx_cloth_bend_constraint_tests unit/cloth_bend_constraint_test.cp
 target_include_directories(apx_cloth_bend_constraint_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_cloth_bend_constraint_tests PRIVATE apx_core)
 
+apx_add_gtest(apx_p1_legacy_collision_regression_tests
+              unit/p1_legacy_collision_regression_test.cpp)
+target_include_directories(apx_p1_legacy_collision_regression_tests
+                           PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_p1_legacy_collision_regression_tests PRIVATE apx_core)
+
 apx_add_gtest(apx_fixed_step_coloring_tests unit/fixed_step_coloring_test.cpp)
 target_include_directories(apx_fixed_step_coloring_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_coloring_tests PRIVATE apx_core)

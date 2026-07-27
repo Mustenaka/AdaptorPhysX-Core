@@ -229,7 +229,12 @@ try {
         $env:CUDA_PATH = $cudaRoot
         $cmake = (Get-Command cmake.exe -ErrorAction Stop).Source
         $dumpbin = (Get-Command dumpbin.exe -ErrorAction Stop).Source
-        $buildDirectory = Join-Path $repoRoot "out\build\unity-plugin-cuda-release"
+        # A commit-keyed directory prevents an old dependency database from
+        # mixing object files compiled against different private C++ layouts.
+        # This matters even though the public C ABI is additive: World is
+        # intentionally not an ABI type.
+        $buildTag = $nativeCommit.Substring(0, 12)
+        $buildDirectory = Join-Path $repoRoot "out\build\unity-plugin-cuda-release-$buildTag"
 
         Invoke-Checked -FilePath $cmake -Arguments @(
             "-S", $repoRoot,
@@ -250,6 +255,13 @@ try {
             "--target", "apx_c_api",
             "--parallel"
         ) -FailureMessage "apx_c_api build failed"
+
+        $dependencyDatabase = (& $ninja -C $buildDirectory -t deps | Out-String)
+        if ($LASTEXITCODE -ne 0 -or
+            $dependencyDatabase -notmatch [regex]::Escape("src/core/world.h") -or
+            $dependencyDatabase -notmatch [regex]::Escape("src/compute/backend.h")) {
+            throw "Ninja dependency database is missing project headers"
+        }
 
         $builtLibraries = @(
             Get-ChildItem -LiteralPath $buildDirectory -Filter "adaptorphysx.dll" -Recurse -File
