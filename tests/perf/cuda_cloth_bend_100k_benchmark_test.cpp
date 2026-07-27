@@ -22,6 +22,7 @@ constexpr std::uint32_t kWidth = 400;
 constexpr std::uint32_t kHeight = 250;
 constexpr std::uint32_t kWarmupFrameCount = 120;
 constexpr std::uint32_t kSampleFrameCount = 600;
+constexpr std::uint32_t kBrokenIdQuerySampleCount = 21;
 constexpr std::uint32_t kSubstepsPerFrame = 2;
 constexpr std::uint32_t kSolverIterationCount = 8;
 constexpr float kFixedTimeStep = 1.0F / 120.0F;
@@ -263,6 +264,36 @@ TEST(CudaClothBendHundredThousandBenchmark, MeetsPhaseOneResidentPerformanceGate
             << ",\"gate_pass\":" << (gatePassed ? "true" : "false") << "}\n";
   EXPECT_LE(medianMilliseconds, kMedianGateMilliseconds);
   EXPECT_LT(p95Milliseconds, kP95GateMilliseconds);
+
+  // This is intentionally outside the resident step gate. It quantifies the
+  // Phase 1 explicit broken-ID query fallback: synchronize, transfer only the
+  // active-flag SoA, then scan it on the host in stable ID order.
+  std::vector<double> brokenIdQuerySamples;
+  brokenIdQuerySamples.reserve(kBrokenIdQuerySampleCount);
+  for (std::uint32_t sample = 0; sample < kBrokenIdQuerySampleCount; ++sample) {
+    std::vector<std::uint32_t> activeFlags;
+    const auto begin = std::chrono::steady_clock::now();
+    const Result queryResult = pipeline->downloadClothActiveFlags(&activeFlags);
+    const std::size_t brokenCount = std::count(activeFlags.begin(), activeFlags.end(), 0U);
+    const auto end = std::chrono::steady_clock::now();
+    ASSERT_EQ(queryResult, Result::kSuccess);
+    ASSERT_EQ(activeFlags.size(), kClothConstraintCount);
+    EXPECT_EQ(brokenCount, 0U);
+    brokenIdQuerySamples.push_back(std::chrono::duration<double, std::milli>(end - begin).count());
+  }
+  std::sort(brokenIdQuerySamples.begin(), brokenIdQuerySamples.end());
+  const double brokenIdQueryMedianMilliseconds =
+      brokenIdQuerySamples[kBrokenIdQuerySampleCount / 2U];
+  std::cout << std::fixed << std::setprecision(4)
+            << "APX_QUERY_PERF_JSON {\"schema_version\":1,"
+               "\"query\":\"broken_cloth_constraint_ids\","
+               "\"cloth_constraints\":"
+            << kClothConstraintCount
+            << ",\"active_flag_bytes\":" << kClothConstraintCount * sizeof(std::uint32_t)
+            << ",\"samples\":" << kBrokenIdQuerySampleCount
+            << ",\"timing_scope\":\"sync+active_flags_download+host_scan\","
+               "\"median_ms\":"
+            << brokenIdQueryMedianMilliseconds << "}\n";
 
   DistancePipelineSnapshot snapshot;
   ASSERT_EQ(pipeline->download(&snapshot), Result::kSuccess);

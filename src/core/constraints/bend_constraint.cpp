@@ -275,30 +275,20 @@ WorldResult World::solveBendConstraintCpu(BendConstraintId constraintId) noexcep
       bendConstraints_.oppositeAIds_[index], bendConstraints_.oppositeBIds_[index]};
   const std::array<Vec3, 4> positions{particles_.positions_[ids[0]], particles_.positions_[ids[1]],
                                       particles_.positions_[ids[2]], particles_.positions_[ids[3]]};
-  constexpr std::array<std::array<std::size_t, 2>, 6> kPairs{{
-      {{0, 1}},
-      {{0, 2}},
-      {{0, 3}},
-      {{1, 2}},
-      {{1, 3}},
-      {{2, 3}},
-  }};
   for (const Vec3 position : positions) {
     if (!isFinite(position)) {
       return poisonNumerically();
     }
   }
-  for (const auto& pair : kPairs) {
-    if (samePosition(positions[pair[0]], positions[pair[1]])) {
-      return WorldResult::kSuccess;
-    }
-  }
+
+  // Rest validation owns every division, square root, and normalization.
+  // Runtime energy and gradients are polynomial in the current stencil, so
+  // coincident/flat current positions remain well-defined and must not skip a
+  // valid projection. The finite checks and denominator guard below are the
+  // complete solve-time safety boundary.
   const Vec3 d1 = subtract(positions[1], positions[0]);
   const Vec3 d2 = subtract(positions[2], positions[0]);
   const Vec3 d3 = subtract(positions[3], positions[0]);
-  if (triangleDegenerate(d1, d2) || triangleDegenerate(d1, d3)) {
-    return WorldResult::kSuccess;
-  }
 
   const float k1 = bendConstraints_.k1_[index];
   const float k2 = bendConstraints_.k2_[index];
@@ -342,6 +332,10 @@ WorldResult World::solveBendConstraintCpu(BendConstraintId constraintId) noexcep
       return poisonNumerically();
     }
   }
+  // A flattened curved-rest stencil can sit at h=gradient=0 while C=-E0.
+  // Rigid constraints no-op at denominator zero; compliant constraints may
+  // accumulate finite lambda without motion. This stationary point is
+  // deterministic and harmless.
   if (denominator == 0.0F) {
     return WorldResult::kSuccess;
   }

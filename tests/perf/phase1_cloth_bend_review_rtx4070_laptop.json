@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "benchmark": "phase1_cloth_bend_review_fixes_100k",
+  "captured_date": "2026-07-27",
+  "tested_commit": "42e263576c31ff19f2b0d78fe38f2a9594e5712d",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "driver": "596.49",
+    "compute_capability": "8.9"
+  },
+  "toolchain": {
+    "cuda": "12.6.20",
+    "cuda_architecture": "sm_89",
+    "msvc": "19.44.35226",
+    "cmake": "3.30.2",
+    "configuration": "Release"
+  },
+  "workload": {
+    "particles": 100000,
+    "cloth_constraints": 298701,
+    "bend_constraints": 297405,
+    "render_bindings": 100000,
+    "fixed_dt": {
+      "numerator": 1,
+      "denominator": 120
+    },
+    "substeps_per_frame": 2,
+    "solver_iterations": 8,
+    "collision": false,
+    "warmup_frames_per_window": 120,
+    "sample_frames_per_window": 600
+  },
+  "methodology": {
+    "resident_timed_scope": "CudaDistancePipeline::step + CudaDistancePipeline::sync",
+    "query_timed_scope": "sync + activeFlags download + stable host scan",
+    "query_active_flag_bytes": 1194804,
+    "query_samples_per_window": 21,
+    "window_count": 5,
+    "process_isolation": "one benchmark process per window",
+    "selection": "maximum per-window median; resident p95 is paired with the selected resident window"
+  },
+  "observations": [
+    {
+      "id": "p1-1-review-k5-1",
+      "resident_median_ms": 4.2061,
+      "resident_p95_ms": 6.1595,
+      "broken_id_query_median_ms": 0.5202
+    },
+    {
+      "id": "p1-1-review-k5-2",
+      "resident_median_ms": 4.2953,
+      "resident_p95_ms": 6.1116,
+      "broken_id_query_median_ms": 0.516
+    },
+    {
+      "id": "p1-1-review-k5-3",
+      "resident_median_ms": 5.0368,
+      "resident_p95_ms": 6.7639,
+      "broken_id_query_median_ms": 0.5469
+    },
+    {
+      "id": "p1-1-review-k5-4",
+      "resident_median_ms": 4.9512,
+      "resident_p95_ms": 6.4775,
+      "broken_id_query_median_ms": 0.7602
+    },
+    {
+      "id": "p1-1-review-k5-5",
+      "resident_median_ms": 4.5187,
+      "resident_p95_ms": 5.9303,
+      "broken_id_query_median_ms": 0.5387
+    }
+  ],
+  "result": {
+    "resident_selected_window": "p1-1-review-k5-3",
+    "resident_median_ms": 5.0368,
+    "resident_p95_ms": 6.7639,
+    "resident_gate_passed": true,
+    "broken_id_query_conservative_median_ms": 0.7602
+  },
+  "gate": {
+    "resident_median_max_ms_inclusive": 8.0,
+    "resident_p95_max_ms_exclusive": 16.667
+  }
+}

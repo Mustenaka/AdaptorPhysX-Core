@@ -80,6 +80,8 @@ class CudaDistancePipeline final {
                             std::uint32_t* outCompletedSubsteps = nullptr) noexcept;
   [[nodiscard]] Result sync() noexcept;
   [[nodiscard]] Result download(DistancePipelineSnapshot* outSnapshot) noexcept;
+  [[nodiscard]] Result downloadClothActiveFlags(
+      std::vector<std::uint32_t>* outActiveFlags) noexcept;
   [[nodiscard]] Result downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept;
   [[nodiscard]] Result cut(const CutQuery& query, CutResult* outResult) noexcept;
   // Replaces the complete canonical proxy table after synchronizing queued

@@ -485,15 +485,19 @@ extern "C" APX_API ApxResult APX_CALL apxGetBrokenClothDistanceConstraintIds(
 #if APX_HAS_CUDA
     if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
       // TODO(Phase 4 zero-copy/event interop): this explicit query is the
-      // Phase 1 host-readback boundary.
-      apx::compute::DistancePipelineSnapshot snapshot;
-      result = mapComputeResult(world->cudaPipeline->download(&snapshot));
+      // Phase 1 host-readback boundary. Only the active-flag SoA crosses it;
+      // the P1-1 298,701-constraint workload transfers 1,194,804 bytes.
+      // RTX 4070 Laptop, 2026-07-27: K5 process medians for sync + download
+      // + stable host scan were 0.5202/0.5160/0.5469/0.7602/0.5387 ms;
+      // conservative median 0.7602 ms.
+      std::vector<std::uint32_t> activeFlags;
+      result = mapComputeResult(world->cudaPipeline->downloadClothActiveFlags(&activeFlags));
       if (result != APX_RESULT_SUCCESS) {
         return commitResult(world, result);
       }
-      brokenIds.reserve(snapshot.clothActiveFlags.size());
-      for (std::size_t index = 0; index < snapshot.clothActiveFlags.size(); ++index) {
-        if (snapshot.clothActiveFlags[index] == 0) {
+      brokenIds.reserve(activeFlags.size());
+      for (std::size_t index = 0; index < activeFlags.size(); ++index) {
+        if (activeFlags[index] == 0) {
           brokenIds.push_back(static_cast<apx::ClothDistanceConstraintId>(index));
         }
       }
