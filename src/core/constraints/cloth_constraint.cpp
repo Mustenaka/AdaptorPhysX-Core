@@ -33,8 +33,8 @@ namespace {
 }  // namespace
 
 bool ClothDistanceConstraintSet::canAppend(std::size_t count) const noexcept {
-  if (count >
-      static_cast<std::size_t>(std::numeric_limits<ClothDistanceConstraintId>::max()) - size()) {
+  if (size() > kMaxClothDistanceConstraintCount ||
+      count > kMaxClothDistanceConstraintCount - size()) {
     return false;
   }
   return count <= particleAIds_.max_size() - size() && count <= particleBIds_.max_size() - size() &&

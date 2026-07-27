@@ -557,6 +557,31 @@ class CudaDistancePipeline::Impl final {
     return Result::kSuccess;
   }
 
+  [[nodiscard]] Result downloadClothActiveFlags(
+      std::vector<std::uint32_t>* outActiveFlags) noexcept {
+    if (outActiveFlags == nullptr || backend_ == nullptr) {
+      return Result::kInvalidArgument;
+    }
+    const Result synchronizationResult = synchronizeAndCheckNumericalStatus();
+    if (synchronizationResult != Result::kSuccess) {
+      return synchronizationResult;
+    }
+    std::vector<std::uint32_t> activeFlags;
+    try {
+      activeFlags.resize(clothConstraintCount_);
+    } catch (const std::bad_alloc&) {
+      return Result::kOutOfMemory;
+    } catch (...) {
+      return Result::kBackendError;
+    }
+    const Result result = downloadBuffer(clothActiveFlags_, &activeFlags);
+    if (result != Result::kSuccess) {
+      return setTerminal(result);
+    }
+    *outActiveFlags = std::move(activeFlags);
+    return Result::kSuccess;
+  }
+
   [[nodiscard]] Result downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept {
     if (outPositions == nullptr || backend_ == nullptr) {
       return Result::kInvalidArgument;
@@ -1534,6 +1559,11 @@ Result CudaDistancePipeline::sync() noexcept { return impl_->sync(); }
 
 Result CudaDistancePipeline::download(DistancePipelineSnapshot* outSnapshot) noexcept {
   return impl_->download(outSnapshot);
+}
+
+Result CudaDistancePipeline::downloadClothActiveFlags(
+    std::vector<std::uint32_t>* outActiveFlags) noexcept {
+  return impl_->downloadClothActiveFlags(outActiveFlags);
 }
 
 Result CudaDistancePipeline::downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept {

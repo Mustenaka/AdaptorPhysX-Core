@@ -24,6 +24,9 @@ using apx::World;
 using apx::WorldConfig;
 using apx::WorldResult;
 
+static_assert(apx::kMaxClothDistanceConstraintCount ==
+              static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) - 1U);
+
 [[nodiscard]] std::uint32_t floatBits(float value) {
   std::uint32_t bits = 0;
   static_assert(sizeof(bits) == sizeof(value));
@@ -166,6 +169,58 @@ TEST(BendConstraintSolver, MatchesLiteralUnitStencilAfterOneSolve) {
   EXPECT_FLOAT_EQ(world.bendConstraints().lambdas()[0], -1.0F / 24.0F);
 }
 
+TEST(BendConstraintSolver, CurrentDegenerateStencilReceivesFiniteLegalProjection) {
+  World world(noGravityConfig());
+  addParticles(&world, {
+                           {{0.0F, 0.0F, 0.0F}, {}, 1.0F},
+                           {{1.0F, 0.0F, 0.0F}, {}, 1.0F},
+                           {{0.0F, 1.0F, 0.0F}, {0.5F, -1.0F, 0.0F}, 1.0F},
+                           {{1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 1.0F},
+                       });
+  const BendConstraintDesc bend{2, 3, 0, 1, apx::kNoSupportingClothConstraint, 0.0F};
+  apx::BendConstraintId first = UINT32_MAX;
+  ASSERT_EQ(world.addBendConstraints(&bend, 1, &first), WorldResult::kSuccess);
+  ASSERT_EQ(world.bendConstraints().restGeometryValidFlags()[0], 1U);
+
+  // The predicted edgeA/edgeB/oppositeA triangle is collinear before solve.
+  // The polynomial bend energy remains defined and must apply a correction.
+  ASSERT_EQ(world.step(1.0F), WorldResult::kSuccess);
+  for (const Vec3 position : world.particles().positions()) {
+    EXPECT_TRUE(std::isfinite(position.x));
+    EXPECT_TRUE(std::isfinite(position.y));
+    EXPECT_TRUE(std::isfinite(position.z));
+  }
+  const float lambda = world.bendConstraints().lambdas()[0];
+  EXPECT_TRUE(std::isfinite(lambda));
+  EXPECT_NE(lambda, 0.0F);
+  EXPECT_NE(world.particles().positions()[2].y, 0.0F);
+}
+
+TEST(BendConstraintSolver, FlattenedCurvedRestIsFiniteStationaryPoint) {
+  World world(noGravityConfig());
+  addParticles(&world, {
+                           {{0.0F, 0.0F, 0.0F}, {}, 1.0F},
+                           {{1.0F, 0.0F, 0.0F}, {-1.0F, 0.0F, 0.0F}, 1.0F},
+                           {{0.0F, 1.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, 1.0F},
+                           {{1.0F, -1.0F, 1.0F}, {-1.0F, 1.0F, -1.0F}, 1.0F},
+                       });
+  const BendConstraintDesc bend{2, 3, 0, 1, apx::kNoSupportingClothConstraint, 0.25F};
+  apx::BendConstraintId first = UINT32_MAX;
+  ASSERT_EQ(world.addBendConstraints(&bend, 1, &first), WorldResult::kSuccess);
+  ASSERT_EQ(world.bendConstraints().restGeometryValidFlags()[0], 1U);
+  ASSERT_GT(world.bendConstraints().restEnergies()[0], 0.0F);
+
+  ASSERT_EQ(world.step(1.0F), WorldResult::kSuccess);
+  for (const Vec3 position : world.particles().positions()) {
+    EXPECT_FLOAT_EQ(position.x, 0.0F);
+    EXPECT_FLOAT_EQ(position.y, 0.0F);
+    EXPECT_FLOAT_EQ(position.z, 0.0F);
+  }
+  const float lambda = world.bendConstraints().lambdas()[0];
+  EXPECT_TRUE(std::isfinite(lambda));
+  EXPECT_GT(lambda, 0.0F);
+}
+
 TEST(BendConstraintSolver, DegenerateRestIsPermanentNoOpAndFixedNegativeZeroIsBitExact) {
   World degenerate(noGravityConfig());
   addParticles(&degenerate, {
@@ -223,14 +278,16 @@ TEST(ClothAnisotropy, WarpAndWeftComplianceProduceQuantifiablyDifferentStrain) {
   std::vector<ClothDistanceConstraintDesc> constraints;
   for (std::uint32_t row = 0; row < kRows; ++row) {
     for (std::uint32_t column = 0; column + 1 < kColumns; ++column) {
-      constraints.push_back({row * kColumns + column, row * kColumns + column + 1, 1.0F, 0.0F,
-                             10.0F, ClothDirection::kWarp});
+      // Stay above the fixture's initial 1.2 stretch ratio so P1-2
+      // classification does not invalidate this P1-1 anisotropy assertion.
+      constraints.push_back({row * kColumns + column, row * kColumns + column + 1, 1.0F, 0.0F, 1.6F,
+                             ClothDirection::kWarp});
     }
   }
   for (std::uint32_t row = 0; row + 1 < kRows; ++row) {
     for (std::uint32_t column = 0; column < kColumns; ++column) {
       constraints.push_back({row * kColumns + column, (row + 1) * kColumns + column, 1.0F, 1.0e-2F,
-                             1.5F, ClothDirection::kWeft});
+                             2.0F, ClothDirection::kWeft});
     }
   }
   apx::ClothDistanceConstraintId first = UINT32_MAX;
@@ -253,9 +310,11 @@ TEST(ClothAnisotropy, WarpAndWeftComplianceProduceQuantifiablyDifferentStrain) {
     const float dz = left.z - right.z;
     const double strain = std::abs(std::sqrt(dx * dx + dy * dy + dz * dz) - 1.0F);
     if (stored.directions()[index] == static_cast<std::uint32_t>(ClothDirection::kWarp)) {
+      EXPECT_FLOAT_EQ(stored.breakThresholds()[index], 1.6F);
       warpStrain += strain;
       ++warpCount;
     } else {
+      EXPECT_FLOAT_EQ(stored.breakThresholds()[index], 2.0F);
       weftStrain += strain;
       ++weftCount;
     }

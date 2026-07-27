@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -80,6 +81,27 @@ namespace {
   return world;
 }
 
+[[nodiscard]] World makeCurrentDegenerateWorld() {
+  WorldConfig config{};
+  config.fixedTimeStep = 1.0F;
+  config.solverIterations = 1;
+  config.gravity = {};
+  World world(config);
+  const std::array<ParticleDesc, 4> particles{{
+      {{0.0F, 0.0F, 0.0F}, {}, 1.0F},
+      {{1.0F, 0.0F, 0.0F}, {}, 1.0F},
+      {{0.0F, 1.0F, 0.0F}, {0.5F, -1.0F, 0.0F}, 1.0F},
+      {{1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 1.0F},
+  }};
+  ParticleId firstParticle = UINT32_MAX;
+  EXPECT_EQ(world.addParticles(particles.data(), particles.size(), &firstParticle),
+            WorldResult::kSuccess);
+  const BendConstraintDesc bend{2, 3, 0, 1, kNoSupportingClothConstraint, 0.0F};
+  BendConstraintId firstBend = UINT32_MAX;
+  EXPECT_EQ(world.addBendConstraints(&bend, 1, &firstBend), WorldResult::kSuccess);
+  return world;
+}
+
 void expectScalarWithin(float actual, float expected, float tolerance) {
   const float scale = std::max(std::abs(actual), std::abs(expected));
   EXPECT_LE(std::abs(actual - expected), tolerance + tolerance * scale);
@@ -148,6 +170,26 @@ TEST(ClothBendCpuCudaCrosscheck, MatchesStepOneAndSixtyFramesWithExactDiscreteSt
   }
   ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
   expectMatches(snapshot, cpu, 1.0e-4F);
+
+  std::vector<std::uint32_t> activeFlags;
+  ASSERT_EQ(gpu->downloadClothActiveFlags(&activeFlags), Result::kSuccess);
+  EXPECT_EQ(activeFlags, cpu.clothDistanceConstraints().activeFlags());
+}
+
+TEST(ClothBendCpuCudaCrosscheck, CurrentDegenerateStencilIsFiniteAndStillProjects) {
+  World cpu = makeCurrentDegenerateWorld();
+  World cudaSource = makeCurrentDegenerateWorld();
+  std::unique_ptr<CudaDistancePipeline> gpu;
+  ASSERT_EQ(CudaDistancePipeline::create(cudaSource, &gpu), Result::kSuccess);
+
+  ASSERT_EQ(cpu.step(1.0F), WorldResult::kSuccess);
+  ASSERT_EQ(gpu->step(1.0F), Result::kSuccess);
+  DistancePipelineSnapshot snapshot;
+  ASSERT_EQ(gpu->download(&snapshot), Result::kSuccess);
+  expectMatches(snapshot, cpu, 1.0e-5F);
+  ASSERT_EQ(cpu.bendConstraints().lambdas().size(), 1U);
+  EXPECT_TRUE(std::isfinite(cpu.bendConstraints().lambdas()[0]));
+  EXPECT_NE(cpu.bendConstraints().lambdas()[0], 0.0F);
 }
 
 }  // namespace

@@ -11,6 +11,12 @@ namespace apx {
 
 using ClothDistanceConstraintId = std::uint32_t;
 
+// Keep UINT32_MAX reserved for APX_NO_SUPPORTING_CLOTH_CONSTRAINT. With at
+// most UINT32_MAX-1 entries every materialized cloth constraint ID is smaller
+// than the sentinel.
+inline constexpr std::size_t kMaxClothDistanceConstraintCount =
+    static_cast<std::size_t>(std::numeric_limits<ClothDistanceConstraintId>::max()) - 1U;
+
 enum class ClothDirection : std::uint32_t {
   kWarp = 0,
   kWeft = 1,

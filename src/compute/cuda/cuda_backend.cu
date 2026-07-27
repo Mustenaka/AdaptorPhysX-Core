@@ -364,26 +364,6 @@ __device__ float dotVec3(Vec3 left, Vec3 right) {
   return left.x * right.x + left.y * right.y + left.z * right.z;
 }
 
-__device__ Vec3 crossVec3(Vec3 left, Vec3 right) {
-  return Vec3{left.y * right.z - left.z * right.y, left.z * right.x - left.x * right.z,
-              left.x * right.y - left.y * right.x};
-}
-
-__device__ bool bendTriangleDegenerate(Vec3 left, Vec3 right) {
-  constexpr float kRelativeSinSquaredEpsilon = 1.0e-12F;
-  const float leftSquared = dotVec3(left, left);
-  const float rightSquared = dotVec3(right, right);
-  const Vec3 areaVector = crossVec3(left, right);
-  const float crossSquared = dotVec3(areaVector, areaVector);
-  return leftSquared == 0.0F || rightSquared == 0.0F ||
-         crossSquared <= kRelativeSinSquaredEpsilon * leftSquared * rightSquared;
-}
-
-__device__ bool bendSamePosition(Vec3 left, Vec3 right) {
-  const Vec3 delta = subtractVec3(left, right);
-  return dotVec3(delta, delta) == 0.0F;
-}
-
 __global__ void solveBendKernel(
     Vec3* positions, const float* inverseMasses, const std::uint32_t* oppositeAIds,
     const std::uint32_t* oppositeBIds, const std::uint32_t* edgeAIds, const std::uint32_t* edgeBIds,
@@ -431,21 +411,13 @@ __global__ void solveBendKernel(
       return;
     }
   }
-  constexpr std::uint32_t kPairs[6][2] = {
-      {0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3},
-  };
-  for (const auto& pair : kPairs) {
-    if (bendSamePosition(current[pair[0]], current[pair[1]])) {
-      return;
-    }
-  }
 
+  // Rest validation owns every division, square root, and normalization.
+  // The runtime polynomial remains defined for coincident/flat current
+  // stencils; finite checks plus the denominator guard are sufficient.
   const Vec3 d1 = subtractVec3(current[1], current[0]);
   const Vec3 d2 = subtractVec3(current[2], current[0]);
   const Vec3 d3 = subtractVec3(current[3], current[0]);
-  if (bendTriangleDegenerate(d1, d2) || bendTriangleDegenerate(d1, d3)) {
-    return;
-  }
   const float coefficient1 = k1[constraintIndex];
   const float coefficient2 = k2[constraintIndex];
   const float coefficient3 = k3[constraintIndex];
@@ -488,6 +460,9 @@ __global__ void solveBendKernel(
       return;
     }
   }
+  // h=gradient=0 with nonzero curved-rest energy is a deterministic
+  // stationary point: rigid constraints no-op here, while compliant ones may
+  // accumulate finite lambda without moving positions.
   if (denominator == 0.0F) {
     return;
   }

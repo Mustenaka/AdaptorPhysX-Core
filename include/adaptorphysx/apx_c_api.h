@@ -108,6 +108,11 @@ typedef struct ApxClothDistanceConstraintDesc {
   uint32_t particleB;
   float restLength;
   float compliance;
+  /*
+   * Stretch ratio sampled after integration and before the first solver
+   * iteration; this
+   * is predicted-position data, not post-solve strain.
+   */
   float breakThreshold;
   ApxClothDirection direction;
 } ApxClothDistanceConstraintDesc;
