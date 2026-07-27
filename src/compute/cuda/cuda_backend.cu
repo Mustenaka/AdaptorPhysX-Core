@@ -17,6 +17,7 @@
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "compute/kinematic_target_kernel_args.h"
 #include "compute/render_mapping_kernel_args.h"
 #include "compute/tear_kernel_args.h"
 #include "core/collision/collider_proxy.h"
@@ -68,6 +69,24 @@ __global__ void integrateKernel(Vec3* positions, Vec3* previousPositions, Vec3* 
   previousPositions[particleIndex] = previousPosition;
   velocities[particleIndex] = nextVelocity;
   positions[particleIndex] = nextPosition;
+}
+
+__global__ void applyKinematicTargetsKernel(Vec3* positions, const Vec3* targetPositions,
+                                            const std::uint32_t* targetActiveFlags,
+                                            std::uint32_t particleCount,
+                                            std::uint32_t* numericalStatus) {
+  const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (particleIndex >= particleCount || *numericalStatus != 0 ||
+      targetActiveFlags[particleIndex] == 0U) {
+    return;
+  }
+  const Vec3 target = targetPositions[particleIndex];
+  if (!isFiniteVec3(target)) {
+    reportNumericalFailure(numericalStatus);
+    return;
+  }
+  // One thread owns one stable particle ID; no floating-point atomics.
+  positions[particleIndex] = target;
 }
 
 __global__ void clearLambdasKernel(float* lambdas, std::uint32_t constraintCount,
@@ -1274,6 +1293,8 @@ class CudaBackend final : public Backend {
         return dispatchEvaluateRenderBindings(dispatch);
       case KernelId::kRebuildRenderNormals:
         return dispatchRebuildRenderNormals(dispatch);
+      case KernelId::kApplyKinematicTargets:
+        return dispatchApplyKinematicTargets(dispatch);
     }
     return Result::kUnsupported;
   }
@@ -1486,6 +1507,39 @@ class CudaBackend final : public Backend {
     integrateKernel<<<dispatch.grid.x, dispatch.block.x>>>(
         positions, previousPositions, velocities, inverseMasses, arguments.particleCount,
         arguments.deltaTime, arguments.gravity, numericalStatus);
+    return cudaResult(cudaGetLastError());
+  }
+
+  [[nodiscard]] Result dispatchApplyKinematicTargets(const DispatchDesc& dispatch) noexcept {
+    ApplyKinematicTargetsKernelArgs arguments;
+    if (!copySingleArgument(dispatch, &arguments) ||
+        !hasLaunchCoverage(dispatch, arguments.particleCount) ||
+        !areDistinct(arguments.positions, arguments.targetPositions, arguments.targetActiveFlags,
+                     arguments.numericalStatus)) {
+      return Result::kInvalidArgument;
+    }
+
+    Vec3* positions = nullptr;
+    const Vec3* targetPositions = nullptr;
+    const std::uint32_t* targetActiveFlags = nullptr;
+    std::uint32_t* numericalStatus = nullptr;
+    Result result = resolveMutable(arguments.positions, arguments.particleCount, &positions);
+    if (result == Result::kSuccess) {
+      result = resolveConst(arguments.targetPositions, arguments.particleCount, &targetPositions);
+    }
+    if (result == Result::kSuccess) {
+      result =
+          resolveConst(arguments.targetActiveFlags, arguments.particleCount, &targetActiveFlags);
+    }
+    if (result == Result::kSuccess) {
+      result = resolveMutable(arguments.numericalStatus, 1, &numericalStatus);
+    }
+    if (result != Result::kSuccess) {
+      return result;
+    }
+
+    applyKinematicTargetsKernel<<<dispatch.grid.x, dispatch.block.x>>>(
+        positions, targetPositions, targetActiveFlags, arguments.particleCount, numericalStatus);
     return cudaResult(cudaGetLastError());
   }
 

@@ -17,6 +17,7 @@ EXPORTS
   apxGetRenderVertexNormals
   apxCut
   apxGetLastCutDetails
+  apxSetKinematicTargets
   apxSetColliderProxies
   apxStep
   apxMapParticleBuffer

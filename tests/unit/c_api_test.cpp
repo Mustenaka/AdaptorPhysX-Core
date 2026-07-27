@@ -347,6 +347,69 @@ void expectCutQueryContract(ApxBackendKind backend) {
   EXPECT_EQ(brokenCount, 0U);
 }
 
+void expectKinematicTargetContract(ApxBackendKind backend) {
+  ApxWorldDesc desc = makeWorldDesc();
+  desc.backend = backend;
+  desc.fixedTimeStep = 1.0F;
+  desc.solverIterations = 2;
+  desc.gravity = ApxVec3{0.0F, -1.0F, 0.0F};
+  WorldOwner world;
+  ASSERT_EQ(apxCreateWorld(&desc, &world.handle), APX_RESULT_SUCCESS);
+  const std::array<ApxParticleDesc, 2> particles{{
+      {ApxVec3{}, ApxVec3{}, 1.0F},
+      {ApxVec3{1.0F, 0.0F, 0.0F}, ApxVec3{}, 1.0F},
+  }};
+  std::uint32_t first = UINT32_MAX;
+  ASSERT_EQ(apxAddParticles(world.handle, particles.data(), 2, &first), APX_RESULT_SUCCESS);
+
+  ApxKinematicTarget target{1U, 1U, ApxVec3{2.0F, 3.0F, 4.0F}};
+  ASSERT_EQ(apxSetKinematicTargets(world.handle, &target, 1), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  ApxBufferView view{};
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  const auto* positions = static_cast<const ApxVec3*>(view.data);
+  ASSERT_NE(positions, nullptr);
+  EXPECT_FLOAT_EQ(positions[1].x, 2.0F);
+  EXPECT_FLOAT_EQ(positions[1].y, 3.0F);
+  EXPECT_FLOAT_EQ(positions[1].z, 4.0F);
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, &target, 1), APX_RESULT_ALREADY_MAPPED);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  target.position = ApxVec3{5.0F, 6.0F, 7.0F};
+  ASSERT_EQ(apxSetKinematicTargets(world.handle, &target, 1), APX_RESULT_SUCCESS);
+  const ApxKinematicTarget invalidActive{0U, 2U, ApxVec3{}};
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, &invalidActive, 1), APX_RESULT_INVALID_ARGUMENT);
+  const std::array<ApxKinematicTarget, 2> duplicate{{
+      {0U, 1U, ApxVec3{}},
+      {0U, 0U, ApxVec3{}},
+  }};
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, duplicate.data(), 2), APX_RESULT_INVALID_ARGUMENT);
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  positions = static_cast<const ApxVec3*>(view.data);
+  EXPECT_FLOAT_EQ(positions[1].x, 5.0F);
+  EXPECT_FLOAT_EQ(positions[1].y, 6.0F);
+  EXPECT_FLOAT_EQ(positions[1].z, 7.0F);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  target.active = 0U;
+  ASSERT_EQ(apxSetKinematicTargets(world.handle, &target, 1), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxSetKinematicTargets(world.handle, nullptr, 0), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxStep(world.handle, 1.0F), APX_RESULT_SUCCESS);
+  ASSERT_EQ(apxMapParticleBuffer(world.handle, &view), APX_RESULT_SUCCESS);
+  positions = static_cast<const ApxVec3*>(view.data);
+  EXPECT_FLOAT_EQ(positions[1].x, 5.0F);
+  EXPECT_FLOAT_EQ(positions[1].y, 5.0F);
+  EXPECT_FLOAT_EQ(positions[1].z, 7.0F);
+  ASSERT_EQ(apxUnmapParticleBuffer(world.handle), APX_RESULT_SUCCESS);
+
+  const ApxKinematicTarget outOfBounds{2U, 1U, ApxVec3{}};
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, &outOfBounds, 1), APX_RESULT_INVALID_ARGUMENT);
+  target.position.x = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, &target, 1), APX_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(apxSetKinematicTargets(world.handle, nullptr, 1), APX_RESULT_INVALID_ARGUMENT);
+}
+
 TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   std::uint32_t major = UINT32_MAX;
   std::uint32_t minor = UINT32_MAX;
@@ -354,7 +417,7 @@ TEST(CApiVersion, MatchesHeaderAndKeepsOutputsOnFailure) {
   EXPECT_EQ(major, APX_ABI_VERSION_MAJOR);
   EXPECT_EQ(minor, APX_ABI_VERSION_MINOR);
   EXPECT_EQ(APX_ABI_VERSION_MAJOR, 0U);
-  EXPECT_EQ(APX_ABI_VERSION_MINOR, 5U);
+  EXPECT_EQ(APX_ABI_VERSION_MINOR, 6U);
   EXPECT_EQ(APX_ABI_VERSION, (APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR);
 
   major = 17;
@@ -625,6 +688,16 @@ TEST(CApiDualGridMapping, CudaQueryIsStableAndCapacityChecked) {
 TEST(CApiCut, CpuAppliesAtBoundaryAndReportsStableTopologyResult) {
   expectCutQueryContract(APX_BACKEND_CPU);
 }
+
+TEST(CApiKinematicTarget, CpuAppliesMoveAndReleaseAtFixedSubstepBoundary) {
+  expectKinematicTargetContract(APX_BACKEND_CPU);
+}
+
+#if APX_TEST_HAS_CUDA
+TEST(CApiKinematicTarget, CudaAppliesMoveAndReleaseAtFixedSubstepBoundary) {
+  expectKinematicTargetContract(APX_BACKEND_CUDA);
+}
+#endif
 
 #if APX_TEST_HAS_CUDA
 TEST(CApiCut, CudaAppliesAtBoundaryAndReportsStableTopologyResult) {

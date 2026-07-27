@@ -14,6 +14,7 @@
 #include "compute/collision_kernel_args.h"
 #include "compute/cuda/cuda_backend.h"
 #include "compute/distance_kernel_args.h"
+#include "compute/kinematic_target_kernel_args.h"
 #include "compute/render_mapping_kernel_args.h"
 #include "compute/tear_kernel_args.h"
 #include "core/constraints/constraint_graph.h"
@@ -88,6 +89,8 @@ class CudaDistancePipeline::Impl final {
     try {
       cutSplitFlags_.resize(initialParticleCount_, 0);
       particleActiveFlags_ = source.particles().activeFlags();
+      kinematicTargetPositions_ = source.kinematicTargetPositions();
+      kinematicTargetActiveFlags_ = source.kinematicTargetActiveFlags();
       colorOffsets_.reserve(source.distanceConstraintSchedule().colorCount() + 1);
       constraintOrder_.reserve(source.distanceConstraints().size());
       colorOffsets_.push_back(0);
@@ -140,6 +143,14 @@ class CudaDistancePipeline::Impl final {
     if (result == Result::kSuccess) {
       result = allocateAndUploadWithCapacity(source.particles().invMasses(), particleCapacity_,
                                              &inverseMasses_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUploadWithCapacity(kinematicTargetPositions_, particleCapacity_,
+                                             &kinematicTargetPositionsBuffer_);
+    }
+    if (result == Result::kSuccess) {
+      result = allocateAndUploadWithCapacity(kinematicTargetActiveFlags_, particleCapacity_,
+                                             &kinematicTargetActiveFlagsBuffer_);
     }
     if (result == Result::kSuccess) {
       result = allocateAndUpload(source.distanceConstraints().particleAIds(), &particleAIds_);
@@ -841,6 +852,54 @@ class CudaDistancePipeline::Impl final {
     }
   }
 
+  [[nodiscard]] Result setKinematicTargets(const KinematicTarget* targets,
+                                           std::size_t count) noexcept {
+    if (terminalResult_ != Result::kSuccess) {
+      return terminalResult_;
+    }
+    if (targets == nullptr && count != 0) {
+      return Result::kInvalidArgument;
+    }
+
+    ParticleId previousId = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+      const KinematicTarget& target = targets[index];
+      if (target.particleId >= particleCount_ || particleActiveFlags_[target.particleId] == 0U ||
+          target.active > 1U || !isFinite(target.position) ||
+          (index != 0 && target.particleId <= previousId)) {
+        return Result::kInvalidArgument;
+      }
+      previousId = target.particleId;
+    }
+
+    Result result = synchronizeAndCheckNumericalStatus();
+    if (result != Result::kSuccess) {
+      return result;
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+      const KinematicTarget& target = targets[index];
+      const std::size_t positionOffset = static_cast<std::size_t>(target.particleId) * sizeof(Vec3);
+      const std::size_t flagOffset =
+          static_cast<std::size_t>(target.particleId) * sizeof(std::uint32_t);
+      result = backend_->upload(kinematicTargetPositionsBuffer_, positionOffset, &target.position,
+                                sizeof(target.position));
+      if (result == Result::kSuccess) {
+        result = backend_->upload(kinematicTargetActiveFlagsBuffer_, flagOffset, &target.active,
+                                  sizeof(target.active));
+      }
+      if (result == Result::kSuccess && target.active == 0U) {
+        const Vec3 zeroVelocity{};
+        result = backend_->upload(velocities_, positionOffset, &zeroVelocity, sizeof(zeroVelocity));
+      }
+      if (result != Result::kSuccess) {
+        return setTerminal(result);
+      }
+      kinematicTargetPositions_[target.particleId] = target.position;
+      kinematicTargetActiveFlags_[target.particleId] = target.active;
+    }
+    return Result::kSuccess;
+  }
+
   [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies,
                                           std::size_t count) noexcept {
     if (terminalResult_ != Result::kSuccess) {
@@ -1348,6 +1407,20 @@ class CudaDistancePipeline::Impl final {
       }
     }
 
+    if (particleCount_ != 0) {
+      const ApplyKinematicTargetsKernelArgs targetArguments{
+          positions_,
+          kinematicTargetPositionsBuffer_,
+          kinematicTargetActiveFlagsBuffer_,
+          numericalStatus_,
+          particleCount_,
+      };
+      result = enqueue(KernelId::kApplyKinematicTargets, targetArguments, particleCount_);
+      if (result != Result::kSuccess) {
+        return result;
+      }
+    }
+
     if (clothConstraintCount_ != 0) {
       const ClassifyClothTearsKernelArgs tearArguments{
           positions_,
@@ -1499,6 +1572,20 @@ class CudaDistancePipeline::Impl final {
         }
         std::swap(positions_, collisionScratchPositions_);
       }
+
+      if (particleCount_ != 0) {
+        const ApplyKinematicTargetsKernelArgs targetArguments{
+            positions_,
+            kinematicTargetPositionsBuffer_,
+            kinematicTargetActiveFlagsBuffer_,
+            numericalStatus_,
+            particleCount_,
+        };
+        result = enqueue(KernelId::kApplyKinematicTargets, targetArguments, particleCount_);
+        if (result != Result::kSuccess) {
+          return result;
+        }
+      }
     }
 
     if (particleCount_ != 0) {
@@ -1538,6 +1625,8 @@ class CudaDistancePipeline::Impl final {
   Buffer previousPositions_{};
   Buffer velocities_{};
   Buffer inverseMasses_{};
+  Buffer kinematicTargetPositionsBuffer_{};
+  Buffer kinematicTargetActiveFlagsBuffer_{};
   Buffer particleAIds_{};
   Buffer particleBIds_{};
   Buffer restLengths_{};
@@ -1598,6 +1687,8 @@ class CudaDistancePipeline::Impl final {
   std::vector<std::uint32_t> bendColorOffsets_;
   std::vector<std::uint32_t> cutSplitFlags_;
   std::vector<std::uint32_t> particleActiveFlags_;
+  std::vector<Vec3> kinematicTargetPositions_;
+  std::vector<std::uint32_t> kinematicTargetActiveFlags_;
   CutDetails lastCutDetails_;
   std::uint32_t particleCount_ = 0;
   std::uint32_t initialParticleCount_ = 0;
@@ -1669,6 +1760,11 @@ Result CudaDistancePipeline::downloadRenderNormals(std::vector<Vec3>* outNormals
 
 Result CudaDistancePipeline::cut(const CutQuery& query, CutResult* outResult) noexcept {
   return impl_->cut(query, outResult);
+}
+
+Result CudaDistancePipeline::setKinematicTargets(const KinematicTarget* targets,
+                                                 std::size_t count) noexcept {
+  return impl_->setKinematicTargets(targets, count);
 }
 
 Result CudaDistancePipeline::setColliderProxies(const ColliderProxy* proxies,

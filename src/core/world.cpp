@@ -51,8 +51,12 @@ World::World(WorldConfig config) : config_(config) {
     particles_.previousPositions_.reserve(allocationCapacity);
     particles_.velocities_.reserve(allocationCapacity);
     particles_.invMasses_.reserve(allocationCapacity);
+    kinematicTargetPositions_.reserve(allocationCapacity);
+    kinematicTargetActiveFlags_.reserve(allocationCapacity);
     if (config_.maximumParticleCapacity != 0) {
       particles_.activeFlags_.assign(config_.maximumParticleCapacity, 0U);
+      kinematicTargetPositions_.assign(config_.maximumParticleCapacity, Vec3{});
+      kinematicTargetActiveFlags_.assign(config_.maximumParticleCapacity, 0U);
     } else {
       particles_.activeFlags_.reserve(allocationCapacity);
     }
@@ -98,6 +102,13 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
   const auto firstParticleId = static_cast<ParticleId>(particles_.size());
   particles_.appendValidated(particles, count);
   if (config_.maximumParticleCapacity == 0) {
+    kinematicTargetPositions_.resize(newSize);
+    kinematicTargetActiveFlags_.resize(newSize, 0U);
+  } else {
+    std::fill(kinematicTargetActiveFlags_.begin() + firstParticleId,
+              kinematicTargetActiveFlags_.begin() + newSize, 0U);
+  }
+  if (config_.maximumParticleCapacity == 0) {
     particles_.activeFlags_.resize(newSize, 1U);
   } else {
     std::fill(particles_.activeFlags_.begin() + firstParticleId,
@@ -108,6 +119,38 @@ WorldResult World::addParticles(const ParticleDesc* particles, std::size_t count
     collisionSpatialHashEntries_.resize(newSize);
   }
   *outFirstParticleId = firstParticleId;
+  return WorldResult::kSuccess;
+}
+
+WorldResult World::setKinematicTargets(const KinematicTarget* targets, std::size_t count) {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+  if (targets == nullptr && count != 0) {
+    return WorldResult::kInvalidArgument;
+  }
+
+  ParticleId previousId = 0;
+  for (std::size_t index = 0; index < count; ++index) {
+    const KinematicTarget& target = targets[index];
+    if (target.particleId >= particles_.size() ||
+        particles_.activeFlags_[target.particleId] == 0U || target.active > 1U ||
+        !isFinite(target.position) || (index != 0 && target.particleId <= previousId)) {
+      return WorldResult::kInvalidArgument;
+    }
+    previousId = target.particleId;
+  }
+
+  for (std::size_t index = 0; index < count; ++index) {
+    const KinematicTarget& target = targets[index];
+    kinematicTargetPositions_[target.particleId] = target.position;
+    kinematicTargetActiveFlags_[target.particleId] = target.active;
+    if (target.active == 0U) {
+      // Release does not inherit a stale drag velocity. The next substep
+      // resumes ordinary gravity/integration from the released position.
+      particles_.velocities_[target.particleId] = Vec3{};
+    }
+  }
   return WorldResult::kSuccess;
 }
 
@@ -207,10 +250,30 @@ WorldResult World::updateVelocitiesCpu() noexcept {
   return WorldResult::kSuccess;
 }
 
+WorldResult World::applyKinematicTargetsCpu() noexcept {
+  for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex) {
+    if (kinematicTargetActiveFlags_[particleIndex] == 0U) {
+      continue;
+    }
+    const Vec3 target = kinematicTargetPositions_[particleIndex];
+    if (!isFinite(target)) {
+      return poisonNumerically();
+    }
+    // Stable particle-ID scan gives every position exactly one writer.
+    particles_.positions_[particleIndex] = target;
+  }
+  return WorldResult::kSuccess;
+}
+
 WorldResult World::runFixedSubstepCpu() noexcept {
   beginDistanceConstraintSubstep();
 
   WorldResult result = integrateParticlesCpu();
+  if (result != WorldResult::kSuccess) {
+    return result;
+  }
+
+  result = applyKinematicTargetsCpu();
   if (result != WorldResult::kSuccess) {
     return result;
   }
@@ -234,6 +297,10 @@ WorldResult World::runFixedSubstepCpu() noexcept {
       return result;
     }
     result = solveCollisionsCpu();
+    if (result != WorldResult::kSuccess) {
+      return result;
+    }
+    result = applyKinematicTargetsCpu();
     if (result != WorldResult::kSuccess) {
       return result;
     }

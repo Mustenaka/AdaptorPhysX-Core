@@ -68,6 +68,7 @@ function Assert-Exports {
         "apxGetRenderVertexPositions",
         "apxMapParticleBuffer",
         "apxSetColliderProxies",
+        "apxSetKinematicTargets",
         "apxSetRenderVertexBindings",
         "apxSetRenderTriangles",
         "apxStep",
