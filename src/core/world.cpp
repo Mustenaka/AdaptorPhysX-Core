@@ -194,6 +194,11 @@ WorldResult World::runFixedSubstepCpu() noexcept {
     return result;
   }
 
+  result = classifyClothTearsCpu();
+  if (result != WorldResult::kSuccess) {
+    return result;
+  }
+
   for (std::uint32_t iteration = 0; iteration < config_.solverIterations; ++iteration) {
     result = solveDistanceConstraintsCpu();
     if (result != WorldResult::kSuccess) {

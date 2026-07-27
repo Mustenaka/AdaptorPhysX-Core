@@ -223,8 +223,8 @@ TEST(ClothAnisotropy, WarpAndWeftComplianceProduceQuantifiablyDifferentStrain) {
   std::vector<ClothDistanceConstraintDesc> constraints;
   for (std::uint32_t row = 0; row < kRows; ++row) {
     for (std::uint32_t column = 0; column + 1 < kColumns; ++column) {
-      constraints.push_back({row * kColumns + column, row * kColumns + column + 1, 1.0F, 0.0F, 1.1F,
-                             ClothDirection::kWarp});
+      constraints.push_back({row * kColumns + column, row * kColumns + column + 1, 1.0F, 0.0F,
+                             10.0F, ClothDirection::kWarp});
     }
   }
   for (std::uint32_t row = 0; row + 1 < kRows; ++row) {

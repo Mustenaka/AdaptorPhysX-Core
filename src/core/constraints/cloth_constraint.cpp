@@ -134,6 +134,36 @@ WorldResult World::solveClothDistanceConstraintCpu(
       clothDistanceConstraints_.compliances_[index], &clothDistanceConstraints_.lambdas_[index]);
 }
 
+WorldResult World::classifyClothTearsCpu() noexcept {
+  if (!numericallyValid_) {
+    return WorldResult::kNumericalFailure;
+  }
+
+  for (std::size_t index = 0; index < clothDistanceConstraints_.size(); ++index) {
+    if (clothDistanceConstraints_.activeFlags_[index] == 0) {
+      continue;
+    }
+
+    const Vec3& positionA = particles_.positions_[clothDistanceConstraints_.particleAIds_[index]];
+    const Vec3& positionB = particles_.positions_[clothDistanceConstraints_.particleBIds_[index]];
+    const float deltaX = positionA.x - positionB.x;
+    const float deltaY = positionA.y - positionB.y;
+    const float deltaZ = positionA.z - positionB.z;
+    const float currentLengthSquared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+    if (!std::isfinite(currentLengthSquared)) {
+      return poisonNumerically();
+    }
+
+    if (currentLengthSquared < clothDistanceConstraints_.restLengthSquared_[index]) {
+      continue;
+    }
+    if (currentLengthSquared >= clothDistanceConstraints_.breakLengthSquared_[index]) {
+      clothDistanceConstraints_.activeFlags_[index] = 0;
+    }
+  }
+  return WorldResult::kSuccess;
+}
+
 WorldResult World::solveClothDistanceConstraintsCpu() noexcept {
   if (!numericallyValid_) {
     return WorldResult::kNumericalFailure;

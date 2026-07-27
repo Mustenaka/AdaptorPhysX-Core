@@ -110,6 +110,7 @@ class World final {
   // Runs exactly one stable color/group-ordered CPU reference solver iteration
   // using WorldConfig.fixedTimeStep.
   [[nodiscard]] WorldResult solveDistanceConstraintsCpu() noexcept;
+  [[nodiscard]] WorldResult classifyClothTearsCpu() noexcept;
   [[nodiscard]] WorldResult solveClothDistanceConstraintsCpu() noexcept;
   [[nodiscard]] WorldResult solveBendConstraintsCpu() noexcept;
 

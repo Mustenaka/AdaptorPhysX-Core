@@ -98,6 +98,26 @@ if(APX_CUDA_ENABLED)
   target_link_libraries(apx_cloth_bend_cpu_cuda_tests PRIVATE apx_backend_cuda)
 
   apx_add_labeled_gtest(
+    apx_cuda_tear_determinism_tests
+    determinism
+    determinism/cuda_tear_determinism_test.cpp)
+  target_include_directories(
+    apx_cuda_tear_determinism_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_cuda_tear_determinism_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
+    apx_tear_cpu_cuda_tests
+    crosscheck
+    crosscheck/tear_cpu_cuda_test.cpp)
+  target_include_directories(
+    apx_tear_cpu_cuda_tests
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(apx_tear_cpu_cuda_tests PRIVATE apx_backend_cuda)
+
+  apx_add_labeled_gtest(
     apx_cuda_distance_100k_smoke_tests
     perf
     perf/cuda_distance_100k_smoke_test.cpp)
@@ -152,6 +172,10 @@ target_include_directories(apx_p1_legacy_collision_regression_tests
                            PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_p1_legacy_collision_regression_tests PRIVATE apx_core)
 
+apx_add_gtest(apx_tear_classification_tests unit/tear_classification_test.cpp)
+target_include_directories(apx_tear_classification_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_tear_classification_tests PRIVATE apx_core)
+
 apx_add_gtest(apx_fixed_step_coloring_tests unit/fixed_step_coloring_test.cpp)
 target_include_directories(apx_fixed_step_coloring_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_fixed_step_coloring_tests PRIVATE apx_core)
@@ -176,6 +200,16 @@ target_include_directories(
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(apx_cloth_bend_determinism_tests PRIVATE apx_core)
+
+apx_add_labeled_gtest(
+  apx_tear_determinism_tests
+  determinism
+  determinism/tear_determinism_test.cpp)
+target_include_directories(
+  apx_tear_determinism_tests
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(apx_tear_determinism_tests PRIVATE apx_core)
 
 apx_add_labeled_gtest(
   apx_collision_determinism_tests
