@@ -18,6 +18,7 @@
 #include "core/constraints/distance_constraint.h"
 #include "core/cutting/cut_query.h"
 #include "core/cutting/dual_grid_mapping.h"
+#include "core/interaction/kinematic_target.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 #include "core/world.h"
@@ -66,6 +67,7 @@ static_assert(sizeof(ApxVec3) == 12);
 static_assert(sizeof(ApxVec4) == 16);
 static_assert(sizeof(ApxWorldDesc) == 48);
 static_assert(sizeof(ApxParticleDesc) == 28);
+static_assert(sizeof(ApxKinematicTarget) == 20);
 static_assert(sizeof(ApxDistanceConstraintDesc) == 16);
 static_assert(sizeof(ApxClothDistanceConstraintDesc) == 24);
 static_assert(sizeof(ApxBendConstraintDesc) == 24);
@@ -76,6 +78,7 @@ static_assert(sizeof(ApxColliderProxy) == 48);
 static_assert(sizeof(void*) != 8 || sizeof(ApxBufferView) == 24);
 static_assert(std::is_standard_layout_v<ApxWorldDesc>);
 static_assert(std::is_standard_layout_v<ApxParticleDesc>);
+static_assert(std::is_standard_layout_v<ApxKinematicTarget>);
 static_assert(std::is_standard_layout_v<ApxDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxClothDistanceConstraintDesc>);
 static_assert(std::is_standard_layout_v<ApxBendConstraintDesc>);
@@ -197,6 +200,20 @@ template <typename Function>
         toCore(particles[index].position),
         toCore(particles[index].velocity),
         particles[index].inverseMass,
+    });
+  }
+  return converted;
+}
+
+[[nodiscard]] std::vector<apx::KinematicTarget> convertKinematicTargets(
+    const ApxKinematicTarget* targets, std::uint32_t count) {
+  std::vector<apx::KinematicTarget> converted;
+  converted.reserve(count);
+  for (std::uint32_t index = 0; index < count; ++index) {
+    converted.push_back(apx::KinematicTarget{
+        targets[index].particleId,
+        targets[index].active,
+        toCore(targets[index].position),
     });
   }
   return converted;
@@ -841,6 +858,33 @@ extern "C" APX_API ApxResult APX_CALL apxGetLastCutDetails(
                 outActivatedParticleIds);
     }
     return APX_RESULT_SUCCESS;
+  });
+}
+
+extern "C" APX_API ApxResult APX_CALL apxSetKinematicTargets(ApxWorldHandle world,
+                                                             const ApxKinematicTarget* targets,
+                                                             std::uint32_t count) APX_NOEXCEPT {
+  return guardExceptions(world, [&]() -> ApxResult {
+    ApxResult result = validateMutableWorld(world);
+    if (result != APX_RESULT_SUCCESS) {
+      return result;
+    }
+    if (targets == nullptr && count != 0) {
+      return APX_RESULT_INVALID_ARGUMENT;
+    }
+
+    const std::vector<apx::KinematicTarget> converted = convertKinematicTargets(targets, count);
+#if APX_HAS_CUDA
+    if (world->backend == APX_BACKEND_CUDA && world->cudaPipeline != nullptr) {
+      result = mapComputeResult(world->cudaPipeline->setKinematicTargets(
+          converted.empty() ? nullptr : converted.data(), converted.size()));
+    } else
+#endif
+    {
+      result = mapWorldResult(world->stagingOrCpuWorld->setKinematicTargets(
+          converted.empty() ? nullptr : converted.data(), converted.size()));
+    }
+    return commitResult(world, result);
   });
 }
 

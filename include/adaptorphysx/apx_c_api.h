@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define APX_ABI_VERSION_MAJOR UINT32_C(0)
-#define APX_ABI_VERSION_MINOR UINT32_C(5)
+#define APX_ABI_VERSION_MINOR UINT32_C(6)
 #define APX_ABI_VERSION ((APX_ABI_VERSION_MAJOR << UINT32_C(16)) | APX_ABI_VERSION_MINOR)
 
 typedef int32_t ApxResult;
@@ -88,6 +88,22 @@ typedef struct ApxParticleDesc {
   ApxVec3 velocity;
   float inverseMass;
 } ApxParticleDesc;
+
+/*
+ * Runtime kinematic state for an existing active particle.
+ * active must be 0 or 1. Batches
+ * must use strictly ascending, unique
+ * particleId values. An active target is applied after
+ * integration and after
+ * every solver iteration of the next completed fixed substep. Releasing a
+
+ * * target clears its velocity before ordinary integration resumes.
+ */
+typedef struct ApxKinematicTarget {
+  uint32_t particleId;
+  uint32_t active;
+  ApxVec3 position;
+} ApxKinematicTarget;
 
 typedef struct ApxDistanceConstraintDesc {
   uint32_t particleA;
@@ -285,6 +301,10 @@ apxGetLastCutDetails(ApxWorldHandle world, uint32_t* outConstraintIds, uint32_t 
                      uint32_t affectedParticleCapacity, uint32_t* outAffectedParticleCount,
                      uint32_t* outActivatedParticleIds, uint32_t activatedParticleCapacity,
                      uint32_t* outActivatedParticleCount) APX_NOEXCEPT;
+
+APX_API ApxResult APX_CALL apxSetKinematicTargets(ApxWorldHandle world,
+                                                  const ApxKinematicTarget* targets,
+                                                  uint32_t count) APX_NOEXCEPT;
 
 APX_API ApxResult APX_CALL apxSetColliderProxies(ApxWorldHandle world,
                                                  const ApxColliderProxy* proxies,

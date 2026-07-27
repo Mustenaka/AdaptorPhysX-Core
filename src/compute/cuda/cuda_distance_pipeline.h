@@ -9,6 +9,7 @@
 #include "core/collision/collider_proxy.h"
 #include "core/collision/collision_diagnostics.h"
 #include "core/cutting/cut_query.h"
+#include "core/interaction/kinematic_target.h"
 #include "core/math_types.h"
 
 namespace apx {
@@ -90,6 +91,8 @@ class CudaDistancePipeline final {
   [[nodiscard]] Result downloadRenderPositions(std::vector<Vec3>* outPositions) noexcept;
   [[nodiscard]] Result downloadRenderNormals(std::vector<Vec3>* outNormals) noexcept;
   [[nodiscard]] Result cut(const CutQuery& query, CutResult* outResult) noexcept;
+  [[nodiscard]] Result setKinematicTargets(const KinematicTarget* targets,
+                                           std::size_t count) noexcept;
   // Replaces the complete canonical proxy table after synchronizing queued
   // work. Invalid input and allocation failure leave the old table intact.
   [[nodiscard]] Result setColliderProxies(const ColliderProxy* proxies, std::size_t count) noexcept;

@@ -13,6 +13,7 @@
 #include "core/constraints/distance_constraint.h"
 #include "core/cutting/cut_query.h"
 #include "core/cutting/dual_grid_mapping.h"
+#include "core/interaction/kinematic_target.h"
 #include "core/math_types.h"
 #include "core/particles.h"
 
@@ -86,6 +87,12 @@ class World final {
     return renderVertexNormals_;
   }
   [[nodiscard]] const CutDetails& lastCutDetails() const noexcept { return lastCutDetails_; }
+  [[nodiscard]] const std::vector<Vec3>& kinematicTargetPositions() const noexcept {
+    return kinematicTargetPositions_;
+  }
+  [[nodiscard]] const std::vector<std::uint32_t>& kinematicTargetActiveFlags() const noexcept {
+    return kinematicTargetActiveFlags_;
+  }
   [[nodiscard]] float collisionInverseCellWidth() const noexcept {
     return collisionInverseCellWidth_;
   }
@@ -121,6 +128,7 @@ class World final {
   [[nodiscard]] WorldResult setRenderTriangles(const RenderVertexId* triangleVertexIds,
                                                std::size_t triangleCount);
   [[nodiscard]] WorldResult cut(const CutQuery& query, CutResult* outResult);
+  [[nodiscard]] WorldResult setKinematicTargets(const KinematicTarget* targets, std::size_t count);
   [[nodiscard]] std::vector<ClothDistanceConstraintId> brokenClothDistanceConstraintIds() const;
 
   // Replaces the complete proxy table after validating the complete input
@@ -163,6 +171,7 @@ class World final {
   [[nodiscard]] WorldResult solveBendConstraintCpu(BendConstraintId constraintId) noexcept;
   [[nodiscard]] WorldResult solveCollisionsCpu() noexcept;
   [[nodiscard]] WorldResult updateVelocitiesCpu() noexcept;
+  [[nodiscard]] WorldResult applyKinematicTargetsCpu() noexcept;
   [[nodiscard]] WorldResult runFixedSubstepCpu() noexcept;
 
   WorldConfig config_;
@@ -184,6 +193,8 @@ class World final {
   float accumulatedTime_ = 0.0F;
   std::uint64_t completedSubstepCount_ = 0;
   std::vector<std::uint32_t> cutSplitFlags_;
+  std::vector<Vec3> kinematicTargetPositions_;
+  std::vector<std::uint32_t> kinematicTargetActiveFlags_;
   CutDetails lastCutDetails_;
   std::uint32_t cutInitialParticleCount_ = 0;
   std::uint64_t nextCutId_ = 0;

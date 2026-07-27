@@ -76,6 +76,7 @@ enum class KernelId : std::uint16_t {
   kClassifyClothTears,
   kEvaluateRenderBindings,
   kRebuildRenderNormals,
+  kApplyKinematicTargets,
 };
 
 struct KernelArg final {

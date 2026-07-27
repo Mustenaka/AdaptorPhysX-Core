@@ -69,6 +69,7 @@ set(
   apxGetRenderVertexPositions
   apxMapParticleBuffer
   apxSetColliderProxies
+  apxSetKinematicTargets
   apxSetRenderVertexBindings
   apxSetRenderTriangles
   apxStep
