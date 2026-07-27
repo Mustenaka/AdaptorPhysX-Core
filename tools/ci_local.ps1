@@ -146,6 +146,7 @@ $discoveredTests = @($testsMember.Value)
 
 $orderedLabels = @("unit", "determinism")
 if ($Backend -eq "cuda") {
+    # Perf tests enforce only the absolute DL-5 budget. Hardware baselines are informational.
     $orderedLabels += @("crosscheck", "perf")
 }
 $requiredManifestLabels = @($orderedLabels) + @("host")

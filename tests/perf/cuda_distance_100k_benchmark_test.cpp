@@ -135,6 +135,7 @@ TEST(CudaDistanceHundredThousandBenchmark, MeetsPhaseZeroDl5ResidentPerformanceG
       (samples[kSampleFrameCount / 2U - 1U] + samples[kSampleFrameCount / 2U]) * 0.5;
   const double p95Milliseconds = percentile95(samples);
   const double medianFramesPerSecond = 1000.0 / medianMilliseconds;
+  // The hardware baseline is informational; only ROADMAP DL-5's absolute budget is authoritative.
   const bool gatePassed =
       medianMilliseconds <= kMedianGateMilliseconds && p95Milliseconds < kP95GateMilliseconds;
 
